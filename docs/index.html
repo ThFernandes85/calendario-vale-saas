@@ -3066,8 +3066,9 @@ async function addAuditEntry({ tag, acao, justificativa, dataHora, om, agendamen
         profile_id: (state.currentUser && state.profileKey !== 'VISITANTE') ? state.currentUser.id : null
     };
     const { data, error } = await sb.from('audit_log').insert(row).select().single();
-    if (error) { toast('Erro ao registrar auditoria: ' + error.message, 'error'); return; }
+    if (error) { toast('Erro ao registrar auditoria: ' + error.message, 'error'); return false; }
     state.auditLog.unshift(mapAuditFromDb(data));
+    return true;
 }
 
 /* =========================================================
@@ -3813,6 +3814,124 @@ async function confirmFixReason(id) {
     closeModal();
     toast('Observação atualizada com sucesso.');
     renderCharts();
+}
+
+// OM encerrada como Pendente Vale por engano (o serviço foi feito na data) ->
+// passa pra Realizada, exigindo as fotos e o motivo. Só Limpeza Sodexo (Horas
+// Perdidas também nasce PENDENTE_VALE) e nunca em site com aprovação do
+// cliente: no S11D quem decide é a Vale, isso pularia a aprovação dela.
+function canMarkAsDone(booking) {
+    return canFixPhotos() && !isClientApprovalSite()
+        && booking.type === SODEXO_CLEANING_TYPE && booking.closureStatus === 'PENDENTE_VALE';
+}
+
+function openMarkDoneModal(id) {
+    const booking = state.bookings.find(b => b.id === id);
+    if (!booking) return;
+    if (!canMarkAsDone(booking)) { showAccessDenied('Este lançamento não pode ser marcado como realizado por este perfil.'); return; }
+    openModal(`
+        <div class="modal-header"><h3>Marcar como Realizada — ${escapeHtml(booking.tag)}</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
+        <div class="modal-body">
+            <div class="m-info-row"><span>OM</span><b>${escapeHtml(booking.om || '—')}</b></div>
+            <div class="m-info-row"><span>Data do Serviço</span><b>${formatDateBR(booking.date)} — ${minutesToTime(booking.startMin)} às ${minutesToTime(booking.endMin)}</b></div>
+            <div class="m-info-row"><span>Observação atual (Pendente Vale)</span><b>${escapeHtml(booking.closureReason || '—')}</b></div>
+            <div style="font-size:12px; color:var(--text-secondary); margin-top:10px;">Isto aumenta as OMs realizadas e reduz as pendentes Vale deste período. Se o serviço foi feito em outro dia, não use esta opção.</div>
+            <div style="display:flex; gap:12px; margin-top:12px; flex-wrap:wrap;">
+                ${closurePhotoSlotsFor(booking).map(slot => `
+                <div style="flex:1; min-width:140px;">
+                    <div style="font-size:11px; color:var(--text-secondary); margin-bottom:4px;">${escapeHtml(slot.label)} *</div>
+                    <input type="file" id="done-photo-${slot.tipo}" accept="image/*" style="width:100%;">
+                </div>`).join('')}
+            </div>
+            <div class="m-field" style="margin-top:12px;">
+                <label>Nova observação (sai no Book) *</label>
+                <textarea id="done-observation" rows="2"></textarea>
+            </div>
+            <div class="m-field" style="margin-top:8px;">
+                <label>Motivo da correção (fica na auditoria) *</label>
+                <textarea id="done-motive" rows="2"></textarea>
+            </div>
+            <label style="display:flex; gap:8px; align-items:flex-start; margin-top:10px; font-size:12.5px;">
+                <input type="checkbox" id="done-declare" style="width:auto; margin-top:2px;">
+                <span>Declaro que o serviço foi feito na data desta OM e que as fotos anexadas são dele.</span>
+            </label>
+        </div>
+        <div class="modal-footer">
+            <button class="btn-secondary" onclick="closeModal()">Cancelar</button>
+            <button class="btn-primary" onclick="confirmMarkDone('${booking.id}')">Marcar como Realizada</button>
+        </div>
+    `);
+}
+
+// Pega só o caso grosseiro (exatamente o mesmo arquivo nos dois campos).
+async function sameFileContent(a, b) {
+    if (a.size !== b.size) return false;
+    const [x, y] = await Promise.all([a.arrayBuffer(), b.arrayBuffer()]);
+    const u = new Uint8Array(x), v = new Uint8Array(y);
+    return u.every((byte, i) => byte === v[i]);
+}
+
+async function confirmMarkDone(id) {
+    const booking = state.bookings.find(b => b.id === id);
+    if (!booking) return;
+    if (!canMarkAsDone(booking)) { showAccessDenied('Este lançamento não pode ser marcado como realizado por este perfil.'); return; }
+    const slots = closurePhotoSlotsFor(booking);
+    const photos = slots.map(slot => ({ tipo: slot.tipo, file: pickedFile(`done-photo-${slot.tipo}`) }));
+    if (photos.some(p => !p.file)) { toast(`Anexe todas as fotos: ${slots.map(s => s.label).join(' e ')}.`, 'error'); return; }
+    if (photos.some(p => p.file.size === 0)) { toast('Um dos arquivos está vazio/corrompido -- escolha outro.', 'error'); return; }
+    const observacao = document.getElementById('done-observation').value.trim();
+    const motivo = document.getElementById('done-motive').value.trim();
+    if (observacao.length < 5) { toast('Informe a nova observação (mínimo 5 caracteres).', 'error'); return; }
+    if (motivo.length < 5) { toast('Informe o motivo da correção (mínimo 5 caracteres).', 'error'); return; }
+    if (!document.getElementById('done-declare').checked) { toast('Marque a declaração sobre a data do serviço e as fotos.', 'error'); return; }
+    // Mesma trava de OM duplicada do encerramento normal.
+    if (booking.om && !isMaterialsContractSite() && !siteAllowsRepeatedOm()
+        && state.bookings.some(b => b.id !== id && b.om === booking.om && b.closureStatus === 'ENCERRADA')) {
+        toast(`A OM ${booking.om} já consta como Encerrada em outro lançamento.`, 'error');
+        return;
+    }
+
+    const confirmBtn = document.querySelector('#modal-box .modal-footer .btn-primary');
+    const reativar = () => { if (confirmBtn) { confirmBtn.disabled = false; confirmBtn.textContent = 'Marcar como Realizada'; } };
+    if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = 'Enviando...'; }
+
+    for (let i = 0; i < photos.length; i++) {
+        for (let j = i + 1; j < photos.length; j++) {
+            if (await sameFileContent(photos[i].file, photos[j].file)) {
+                toast('O mesmo arquivo foi anexado em dois campos -- cada campo precisa da sua própria foto.', 'error');
+                reativar();
+                return;
+            }
+        }
+    }
+
+    const anterior = booking.closureReason || '';
+    const uploaded = await uploadClosurePhotos(booking, photos, booking);
+    if (uploaded.failed) { reativar(); return; }
+
+    // closed_at/closed_by ficam como estavam: registram o encerramento original.
+    // O filtro por closure_status impede sobrescrever se alguém mudou a OM
+    // nesse meio-tempo; o .select() denuncia bloqueio silencioso da RLS.
+    const { data, error } = await sb.from('bookings').update({
+        closure_status: 'ENCERRADA', closure_reason: observacao,
+        closure_photo_before: uploaded.before, closure_photo_after: uploaded.after, closure_photos_extra: uploaded.extra
+    }).eq('id', id).eq('closure_status', 'PENDENTE_VALE').select('id');
+    if (error || !data || !data.length) {
+        toast('Erro ao corrigir a OM: ' + (error ? error.message : 'nenhum registro foi alterado (verifique sua permissão ou atualize a página).'), 'error');
+        reativar();
+        return;
+    }
+    booking.closureStatus = 'ENCERRADA'; booking.closureReason = observacao;
+    booking.closurePhotoBefore = uploaded.before; booking.closurePhotoAfter = uploaded.after; booking.closurePhotosExtra = uploaded.extra;
+    const auditou = await addAuditEntry({
+        tag: booking.tag, acao: `${booking.type} (Marcada como Realizada — correção)`,
+        justificativa: `Corrigida por ${activeProfile().user} (${state.profileKey}). Desfecho anterior: Pendente Vale. Observação anterior: "${anterior || '—'}" | Nova observação: "${observacao}" | Motivo: "${motivo}" | Declarou que o serviço foi feito na data da OM e que as fotos são dele.`,
+        om: booking.om, agendamentoData: booking.date, agendamentoHorario: `${minutesToTime(booking.startMin)}–${minutesToTime(booking.endMin)}`
+    });
+    closeModal();
+    if (auditou) toast('OM marcada como realizada.');
+    else toast('A OM foi corrigida, mas a auditoria NÃO foi gravada. Anote a OM e o motivo.', 'error');
+    renderWeekGrid(); renderAtivos(); renderDashboard(); renderCharts();
 }
 
 // Validação pura do formulário de encerramento -- sem tocar rede, sem
@@ -7497,6 +7616,7 @@ function renderClosedBookings() {
             <td>${escapeHtml(b.closureReason || '—')}</td>
             <td>
                 ${canFixPhotos() && b.type === SODEXO_CLEANING_TYPE && FIXABLE_PHOTO_STATUSES.includes(b.closureStatus) ? `<button class="btn-secondary" style="padding:5px 9px; font-size:11px; margin-right:6px;" onclick="openFixPhotosModal('${b.id}')">Corrigir Fotos</button>` : ''}
+                ${canMarkAsDone(b) ? `<button class="btn-secondary" style="padding:5px 9px; font-size:11px; margin-right:6px;" onclick="openMarkDoneModal('${b.id}')">Marcar como Realizada</button>` : ''}
                 ${canFixPhotos() ? `<button class="btn-secondary" style="padding:5px 9px; font-size:11px; margin-right:6px;" onclick="openFixReasonModal('${b.id}')">Corrigir Observação</button>` : ''}
                 ${canDeleteBooking() ? `<button class="btn-danger" style="padding:5px 9px; font-size:11px;" onclick="openDeleteBookingModal('${b.id}')">Excluir</button>` : '—'}
             </td>
@@ -8377,14 +8497,15 @@ document.getElementById('btn-book-print-now').addEventListener('click', exportAd
 /* =========================================================
    LIMPEZA DE STORAGE -- libera fotos de antes/depois de períodos de medição
    já expirados (BOOK já extraído há pelo menos 1 dia), pra não acumular
-   Storage indefinidamente. Só o período ATUAL (em andamento) fica sempre
-   protegido -- assim que ele vence (um novo período começa) e já tem o BOOK
-   extraído, já fica elegível pra limpeza. Só o registro da OM (data, status,
+   Storage indefinidamente. O período ATUAL e o ÚLTIMO ENCERRADO ficam sempre
+   protegidos: "BOOK extraído" não quer dizer aprovado, e o cliente pode
+   contestar as fotos depois -- com a limpeza liberada no dia seguinte, a
+   evidência podia sumir no meio da contestação. Só o registro da OM (data, status,
    nota) permanece no histórico -- é só a foto em si que sai do Storage.
    Nunca roda sozinha: sempre aparece como alerta, com prévia e confirmação
    manual do Admin.
    ========================================================= */
-const BOOK_CLEANUP_RETENTION_PERIODS = 1; // só o período atual fica sempre protegido
+const BOOK_CLEANUP_RETENTION_PERIODS = 2; // atual + último encerrado sempre protegidos
 
 function storagePathFromPublicUrl(url) {
     if (!url) return null;
