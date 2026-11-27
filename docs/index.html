@@ -558,7 +558,9 @@ body.book-preview-mode .book-preview-toolbar {
     width: 280px; height: 280px; border-radius: 6px; border: 1px solid #ddd; background: #f0f0f0;
     display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative;
 }
-.book-photo-box img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* contain, não cover: o BOOK é evidência -- cortar as bordas pra preencher o
+   quadrado escondia parte da cena (piso, canto com carimbo da câmera). */
+.book-photo-box img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .book-photo-box .book-photo-fail-msg { display: none; font-size: 11px; color: #c00; text-align: center; padding: 8px; }
 .book-photo-box.failed img { display: none; }
 .book-photo-box.failed .book-photo-fail-msg { display: block; }
