@@ -3755,6 +3755,66 @@ async function confirmFixPhotos(id) {
     renderCharts();
 }
 
+// Corrige só o TEXTO da observação/justificativa de um lançamento já fechado
+// (escrito errado em campo). Desfecho, datas e nota de aderência não mudam, e
+// o texto anterior vai inteiro pra auditoria. O motivo da decisão da Vale
+// (valeDecisionReason) é do cliente e não é editável aqui. Mesma permissão do
+// "Corrigir Fotos".
+function openFixReasonModal(id) {
+    if (!canFixPhotos()) { showAccessDenied('Seu perfil não pode corrigir observações de lançamentos fechados.'); return; }
+    const booking = state.bookings.find(b => b.id === id);
+    if (!booking || !booking.closureStatus) return;
+    openModal(`
+        <div class="modal-header"><h3>Corrigir Observação — ${escapeHtml(booking.tag)}</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
+        <div class="modal-body">
+            <div class="m-info-row"><span>OM</span><b>${escapeHtml(booking.om || '—')}</b></div>
+            <div class="m-info-row"><span>Data / Horário</span><b>${formatDateBR(booking.date)} — ${minutesToTime(booking.startMin)} às ${minutesToTime(booking.endMin)}</b></div>
+            <div class="m-info-row"><span>Desfecho</span><b>${escapeHtml(CLOSURE_STATUS_LABELS[booking.closureStatus] || booking.closureStatus)}</b></div>
+            <div class="m-field" style="margin-top:12px;">
+                <label>Observação / Justificativa</label>
+                <textarea id="fix-reason-text" rows="4" style="width:100%;">${escapeHtml(booking.closureReason || '')}</textarea>
+            </div>
+            <div style="font-size:12px; color:var(--text-secondary); margin-top:10px;">Só o texto muda: o desfecho, a data e a nota de aderência continuam iguais. O texto anterior fica registrado na auditoria.</div>
+        </div>
+        <div class="modal-footer">
+            <button class="btn-secondary" onclick="closeModal()">Cancelar</button>
+            <button class="btn-primary" onclick="confirmFixReason('${booking.id}')">Salvar Observação</button>
+        </div>
+    `);
+}
+
+async function confirmFixReason(id) {
+    if (!canFixPhotos()) { showAccessDenied('Seu perfil não pode corrigir observações de lançamentos fechados.'); return; }
+    const booking = state.bookings.find(b => b.id === id);
+    if (!booking || !booking.closureStatus) return;
+    const novo = document.getElementById('fix-reason-text').value.trim();
+    // Mesmo mínimo exigido no encerramento (validateClosureForm).
+    if (novo.length < 5) { toast('Informe uma observação com no mínimo 5 caracteres.', 'error'); return; }
+    const anterior = booking.closureReason || '';
+    if (novo === anterior) { toast('O texto não foi alterado.', 'error'); return; }
+
+    const confirmBtn = document.querySelector('#modal-box .modal-footer .btn-primary');
+    if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = 'Salvando...'; }
+
+    // O .select() é necessário: quando a RLS barra um update, o Supabase não
+    // devolve erro, só nenhuma linha -- sem isso a tela diria que salvou.
+    const { data, error } = await sb.from('bookings').update({ closure_reason: novo }).eq('id', id).select('id');
+    if (error || !data || !data.length) {
+        toast('Erro ao salvar observação: ' + (error ? error.message : 'nenhum registro foi alterado (verifique sua permissão).'), 'error');
+        if (confirmBtn) { confirmBtn.disabled = false; confirmBtn.textContent = 'Salvar Observação'; }
+        return;
+    }
+    booking.closureReason = novo;
+    await addAuditEntry({
+        tag: booking.tag, acao: `${booking.type} (Observação corrigida)`,
+        justificativa: `Corrigida por ${activeProfile().user} (${state.profileKey}). Antes: "${anterior || '—'}" | Depois: "${novo}"`,
+        om: booking.om, agendamentoData: booking.date, agendamentoHorario: `${minutesToTime(booking.startMin)}–${minutesToTime(booking.endMin)}`
+    });
+    closeModal();
+    toast('Observação atualizada com sucesso.');
+    renderCharts();
+}
+
 // Validação pura do formulário de encerramento -- sem tocar rede, sem
 // mexer no booking. Compartilhada entre o encerramento normal
 // (confirmCloseBooking) e a fila offline (queueClosureOffline), pra não
@@ -7437,6 +7497,7 @@ function renderClosedBookings() {
             <td>${escapeHtml(b.closureReason || '—')}</td>
             <td>
                 ${canFixPhotos() && b.type === SODEXO_CLEANING_TYPE && FIXABLE_PHOTO_STATUSES.includes(b.closureStatus) ? `<button class="btn-secondary" style="padding:5px 9px; font-size:11px; margin-right:6px;" onclick="openFixPhotosModal('${b.id}')">Corrigir Fotos</button>` : ''}
+                ${canFixPhotos() ? `<button class="btn-secondary" style="padding:5px 9px; font-size:11px; margin-right:6px;" onclick="openFixReasonModal('${b.id}')">Corrigir Observação</button>` : ''}
                 ${canDeleteBooking() ? `<button class="btn-danger" style="padding:5px 9px; font-size:11px;" onclick="openDeleteBookingModal('${b.id}')">Excluir</button>` : '—'}
             </td>
         </tr>
