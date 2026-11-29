@@ -2496,7 +2496,10 @@ async function fetchAllRows(table, orderCol, ascending, applyFilter) {
     let all = [];
     let from = 0;
     while (true) {
-        let query = sb.from(table).select('*').eq('site_key', state.currentSite).order(orderCol, { ascending });
+        // O desempate por id é obrigatório na paginação: só com orderCol (ex:
+        // vários bloqueios na mesma data) o Postgres não garante a mesma ordem
+        // entre duas páginas, e uma linha pode vir repetida ou ser pulada.
+        let query = sb.from(table).select('*').eq('site_key', state.currentSite).order(orderCol, { ascending }).order('id', { ascending: true });
         if (applyFilter) query = applyFilter(query);
         const { data, error } = await query.range(from, from + PAGE_SIZE - 1);
         if (error) return { data: null, error };
@@ -2549,8 +2552,12 @@ let loadedHistoryFrom = null;
 // nenhuma tela mobile lê state.auditLog.
 const MOBILE_ONLY_ROLES = ['ENCARREGADO', 'TECNICO_CAMPO_VALE', 'SOLICITANTE_PORTARIA', 'APROVADOR_PORTARIA', 'PORTARIA', 'TECNICO_MANUTENCAO', 'TECNICO_OPERACAO'];
 
+// De qual site são os dados que estão em memória agora (ver snapshotLocal).
+let loadedSiteKey = null;
+
 async function loadPersisted() {
     const windowStart = historyWindowStart();
+    const antes = snapshotLocal();
     const [{ data: bookings, error: bErr }, { data: audit, error: aErr }, { data: inspections, error: iErr }, { data: portaria, error: pErr }] = await Promise.all([
         fetchAllRows('bookings', 'date', true, q => bookingsWindowFilter(q, windowStart)),
         // audit_log é de longe a tabela mais pesada pra paginar (uma linha por
@@ -2574,9 +2581,14 @@ async function loadPersisted() {
     // com uma referência órfã e nunca voltava pra lista -- o mesmo bug que
     // já corrigimos no polling do desktop (ver backgroundRefreshTick).
     if (bErr) { toast('Erro ao carregar agendamentos: ' + bErr.message, 'error'); }
-    else reconcileBookings(bookings);
+    else {
+        // Na troca de site o que está em memória é do site anterior: aí não há
+        // nada local a preservar.
+        reconcileBookings(bookings, loadedSiteKey === antes.site ? antes.bookings : null);
+        loadedSiteKey = antes.site;
+    }
     if (aErr) { toast('Erro ao carregar histórico: ' + aErr.message, 'error'); state.auditLog = []; }
-    else state.auditLog = (audit || []).map(mapAuditFromDb);
+    else state.auditLog = mergeAuditLog(audit, antes.auditIds);
     if (iErr) { toast('Erro ao carregar inspeções: ' + iErr.message, 'error'); state.inspections = []; }
     else state.inspections = (inspections || []).map(mapInspectionFromDb);
     if (pErr) { toast('Erro ao carregar liberações de portaria: ' + pErr.message, 'error'); state.portariaLiberacoes = []; }
@@ -2636,19 +2648,52 @@ let bgRefreshInProgress = false;
 // não ter encerrado até o próximo ciclo de 20s. Atualizando os campos NO
 // MESMO objeto, a mutação local de uma operação em andamento continua
 // valendo mesmo que um poll termine no meio do caminho.
-function reconcileBookings(rows) {
+//
+// Uma busca também pode COMEÇAR antes de uma escrita e TERMINAR depois: ela
+// traz o estado antigo e a OM recém-encerrada "voltava" pra aberta. Por isso
+// quem busca tira um snapshotLocal() antes e passa aqui: o que foi criado,
+// alterado ou excluído localmente durante a busca vence o que veio do
+// servidor (o próximo ciclo, já iniciado depois da escrita, traz o certo).
+function snapshotLocal() {
+    return {
+        site: state.currentSite,
+        bookings: new Map(state.bookings.map(b => [b.id, JSON.stringify(b)])),
+        auditIds: new Set(state.auditLog.map(a => a.id))
+    };
+}
+
+function reconcileBookings(rows, antes) {
     const fresh = (rows || []).map(mapBookingFromDb);
     const freshById = new Map(fresh.map(b => [b.id, b]));
     const kept = [];
     for (const existing of state.bookings) {
         const updated = freshById.get(existing.id);
-        if (updated) { Object.assign(existing, updated); freshById.delete(existing.id); kept.push(existing); }
+        const mudouDurante = antes && antes.get(existing.id) !== JSON.stringify(existing);
+        if (mudouDurante) { freshById.delete(existing.id); kept.push(existing); }
+        else if (updated) { Object.assign(existing, updated); freshById.delete(existing.id); kept.push(existing); }
+    }
+    // Excluído localmente durante a busca: não pode reaparecer.
+    if (antes) {
+        const atuais = new Set(state.bookings.map(b => b.id));
+        antes.forEach((_, id) => { if (!atuais.has(id)) freshById.delete(id); });
     }
     // O que sobrou em freshById são bookings realmente novos (criados por
     // outro usuário/aparelho desde o último ciclo).
     for (const b of fresh) { if (freshById.has(b.id)) kept.push(b); }
     kept.sort((a, b) => a.date === b.date ? 0 : (a.date < b.date ? -1 : 1));
     state.bookings = kept;
+}
+
+// Mesma regra pro histórico: entrada registrada ou excluída durante a busca
+// não some nem reaparece.
+function mergeAuditLog(rows, antesIds) {
+    const fresh = (rows || []).map(mapAuditFromDb);
+    const atuais = new Set(state.auditLog.map(a => a.id));
+    const doServidor = new Set(fresh.map(a => a.id));
+    const mantidas = fresh.filter(a => !(antesIds.has(a.id) && !atuais.has(a.id)));
+    const novasLocais = state.auditLog.filter(a => !antesIds.has(a.id) && !doServidor.has(a.id));
+    if (!novasLocais.length) return mantidas;
+    return novasLocais.concat(mantidas).sort((a, b) => new Date(b.dataHora) - new Date(a.dataHora));
 }
 
 async function backgroundRefreshTick() {
@@ -2663,6 +2708,7 @@ async function backgroundRefreshTick() {
         // plano não pode voltar a encolher pra janela padrão e apagar esse
         // período mais antigo que já estava sendo exibido na tela.
         const windowStart = loadedHistoryFrom || historyWindowStart();
+        const antes = snapshotLocal();
         const [{ data: bookings, error: bErr }, { data: audit, error: aErr }, { data: inspections, error: iErr }, { data: portaria, error: pErr }] = await Promise.all([
             fetchAllRows('bookings', 'date', true, q => bookingsWindowFilter(q, windowStart)),
             fetchAllRows('audit_log', 'data_hora', false, q => q.gte('data_hora', windowStart)),
@@ -2674,11 +2720,14 @@ async function backgroundRefreshTick() {
         // zera state.bookings no erro -- aceitável num carregamento inicial,
         // mas não aqui, onde a tela já tem dados válidos sendo exibidos).
         if (bErr || aErr || iErr || pErr) return;
-        reconcileBookings(bookings);
-        state.auditLog = (audit || []).map(mapAuditFromDb);
+        // Trocou de site enquanto buscava: esse resultado é do site anterior.
+        if (state.currentSite !== antes.site) return;
+        reconcileBookings(bookings, antes.bookings);
+        state.auditLog = mergeAuditLog(audit, antes.auditIds);
         state.inspections = (inspections || []).map(mapInspectionFromDb);
         state.portariaLiberacoes = (portaria || []).map(mapPortariaFromDb);
-        loadedHistoryFrom = windowStart;
+        // Um filtro pode ter ampliado a janela durante a busca -- nunca encolher.
+        if (!loadedHistoryFrom || windowStart < loadedHistoryFrom) loadedHistoryFrom = windowStart;
 
         // Só re-renderiza a view que a pessoa está realmente olhando -- antes
         // recalculava o Calendário inteiro + Ativos + os 2 gráficos do
@@ -4037,7 +4086,7 @@ function validateClosureForm(booking) {
 let mobileWriteInFlight = 0;
 async function confirmCloseBooking(id) {
     const idx = state.bookings.findIndex(b => b.id === id);
-    if (idx === -1) return;
+    if (idx === -1) { toast('Este lançamento não está mais na lista carregada -- feche esta janela, atualize a página e confira.', 'error'); return; }
     const booking = state.bookings[idx];
     const v = validateClosureForm(booking);
     if (!v.ok) {
@@ -8516,34 +8565,63 @@ function storagePathFromPublicUrl(url) {
 
 // Períodos padrão da Vale (21 a 20) mais antigos que a janela de retenção,
 // que já tiveram o BOOK extraído há 1+ dia e ainda têm foto pra liberar.
-function findCleanablePeriods() {
-    const results = [];
+//
+// A busca vai até 13 períodos atrás, então é feita À PARTE, sem entrar em
+// state.bookings/auditLog. Antes isso passava por ensureHistoryLoadedFrom, que
+// ampliava a janela pra sempre: o polling de 20s passava a rebaixar mais de um
+// ano de histórico, a tela ficava lenta e as buscas atrasadas se acumulavam.
+// Devolve null se a consulta falhar (diferente de "nada pra limpar").
+async function findCleanablePeriods() {
+    const periods = [];
     for (let monthsBack = BOOK_CLEANUP_RETENTION_PERIODS; monthsBack < BOOK_CLEANUP_RETENTION_PERIODS + 12; monthsBack++) {
-        const period = measurementPeriodOffset(monthsBack);
-        const bookEntry = state.auditLog.find(a => a.acao === 'BOOK de Aderência gerado' && a.agendamentoData === period.to);
+        periods.push(measurementPeriodOffset(monthsBack));
+    }
+    const { data: books, error } = await fetchAllRows('audit_log', 'data_hora', false,
+        q => q.eq('acao', 'BOOK de Aderência gerado').gte('agendamento_data', periods[periods.length - 1].to));
+    if (error) return null;
+    const results = [];
+    for (const period of periods) {
+        // Ordenado do mais novo pro mais antigo: vale a última extração.
+        const bookEntry = books.find(a => a.agendamento_data === period.to);
         if (!bookEntry) continue;
-        const generatedAt = new Date(bookEntry.dataHora);
+        const generatedAt = new Date(bookEntry.data_hora);
         if (Date.now() - generatedAt.getTime() < 24 * 60 * 60 * 1000) continue;
-        const affected = state.bookings.filter(b => b.date >= period.from && b.date <= period.to && (b.closurePhotoBefore || b.closurePhotoAfter));
-        if (!affected.length) continue;
-        results.push({ period, affected, generatedAt });
+        const { data: rows, error: rowsErr } = await fetchAllRows('bookings', 'date', true,
+            q => q.gte('date', period.from).lte('date', period.to).or('closure_photo_before.not.is.null,closure_photo_after.not.is.null'));
+        if (rowsErr) return null;
+        if (!rows.length) continue;
+        results.push({ period, affected: rows.map(mapBookingFromDb), generatedAt });
     }
     return results;
+}
+
+// O alerta é redesenhado a cada renderCharts (inclusive no polling de 20s) --
+// reaproveita o resultado por alguns minutos. Abrir o modal e confirmar a
+// exclusão sempre consultam de novo, sem cache.
+const BOOK_CLEANUP_CACHE_MS = 10 * 60 * 1000;
+let bookCleanupCache = null; // { site, at, promise }
+function cleanablePeriodsCached() {
+    const site = state.currentSite;
+    const c = bookCleanupCache;
+    if (c && c.site === site && Date.now() - c.at < BOOK_CLEANUP_CACHE_MS) return c.promise;
+    const entry = { site, at: Date.now(), promise: null };
+    entry.promise = findCleanablePeriods().then(result => {
+        // Falha não fica guardada: tenta de novo no próximo desenho.
+        if (result === null && bookCleanupCache === entry) bookCleanupCache = null;
+        return result;
+    });
+    bookCleanupCache = entry;
+    return entry.promise;
 }
 
 async function renderBookCleanupAlert() {
     const box = document.getElementById('book-cleanup-alert');
     if (!box) return;
     if (state.profileKey !== 'ADMIN') { box.innerHTML = ''; return; }
-    // findCleanablePeriods escaneia até BOOK_CLEANUP_RETENTION_PERIODS + 12
-    // meses pra trás -- bem além da janela padrão pré-carregada no login
-    // (HISTORY_WINDOW_PERIODS), então sem isso um período realmente antigo
-    // com foto pra liberar nunca aparecia aqui (o histórico dele nem estava
-    // em memória). Só busca o que faltar; se já estiver carregado, não faz
-    // nada (ver ensureHistoryLoadedFrom).
-    await ensureHistoryLoadedFrom(measurementPeriodOffset(BOOK_CLEANUP_RETENTION_PERIODS + 11).from);
-    const cleanable = findCleanablePeriods();
-    box.innerHTML = cleanable.map(c => {
+    const site = state.currentSite;
+    const cleanable = await cleanablePeriodsCached();
+    if (state.currentSite !== site || state.profileKey !== 'ADMIN') return;
+    box.innerHTML = (cleanable || []).map(c => {
         const photoCount = c.affected.reduce((n, b) => n + (b.closurePhotoBefore ? 1 : 0) + (b.closurePhotoAfter ? 1 : 0), 0);
         const days = Math.floor((Date.now() - c.generatedAt.getTime()) / 86400000);
         return `
@@ -8557,9 +8635,13 @@ async function renderBookCleanupAlert() {
     }).join('');
 }
 
-function openBookCleanupModal(periodTo) {
+async function openBookCleanupModal(periodTo) {
     if (state.profileKey !== 'ADMIN') { showAccessDenied('Apenas o Admin Master pode liberar fotos do Storage.'); return; }
-    const cleanable = findCleanablePeriods().find(c => c.period.to === periodTo);
+    const site = state.currentSite;
+    const all = await findCleanablePeriods();
+    if (state.currentSite !== site) return;
+    if (all === null) { toast('Não foi possível consultar o banco agora -- tente de novo.', 'error'); return; }
+    const cleanable = all.find(c => c.period.to === periodTo);
     if (!cleanable) { toast('Este período não está mais disponível para limpeza.', 'error'); return; }
     const { period, affected } = cleanable;
     openModal(`
@@ -8587,12 +8669,22 @@ function openBookCleanupModal(periodTo) {
 
 async function confirmBookCleanup(periodTo) {
     if (state.profileKey !== 'ADMIN') { showAccessDenied('Apenas o Admin Master pode liberar fotos do Storage.'); return; }
-    const cleanable = findCleanablePeriods().find(c => c.period.to === periodTo);
-    if (!cleanable) { toast('Este período não está mais disponível para limpeza.', 'error'); closeModal(); return; }
-    const { period, affected } = cleanable;
-
+    // Desabilita antes da consulta: ela demora e um segundo clique dispararia
+    // a exclusão duas vezes.
     const btn = document.getElementById('book-cleanup-confirm-btn');
     if (btn) { btn.disabled = true; btn.textContent = 'Liberando...'; }
+
+    const site = state.currentSite;
+    const all = await findCleanablePeriods();
+    if (state.currentSite !== site) { closeModal(); return; }
+    if (all === null) {
+        toast('Não foi possível consultar o banco agora -- nada foi apagado.', 'error');
+        closeModal();
+        return;
+    }
+    const cleanable = all.find(c => c.period.to === periodTo);
+    if (!cleanable) { toast('Este período não está mais disponível para limpeza.', 'error'); closeModal(); return; }
+    const { period, affected } = cleanable;
 
     // Sequencial, igual às outras rotinas em massa do app -- evita disparar
     // dezenas de remoções em paralelo e mascarar falhas de rede/permissão.
@@ -8605,10 +8697,13 @@ async function confirmBookCleanup(periodTo) {
         }
         const { error } = await sb.from('bookings').update({ closure_photo_before: null, closure_photo_after: null }).eq('id', booking.id);
         if (error) { failCount++; continue; }
-        booking.closurePhotoBefore = null;
-        booking.closurePhotoAfter = null;
+        // `affected` vem de uma consulta própria -- atualiza também a cópia que
+        // a tela usa, quando esse período está carregado.
+        const naTela = state.bookings.find(b => b.id === booking.id);
+        if (naTela) { naTela.closurePhotoBefore = null; naTela.closurePhotoAfter = null; }
         okCount++;
     }
+    bookCleanupCache = null;
 
     await addAuditEntry({
         acao: 'Fotos do Storage liberadas (período expirado)',
@@ -9810,13 +9905,14 @@ async function refreshCorreiasPanelData() {
     const activeView = document.querySelector('.content-container.view-active');
     if (!activeView || activeView.id !== 'view-correias') return;
     const windowStart = loadedHistoryFrom || historyWindowStart();
+    const antes = snapshotLocal();
     const [{ data: bookings, error: bErr }, { data: audit, error: aErr }] = await Promise.all([
         fetchAllRows('bookings', 'date', true, q => bookingsWindowFilter(q, windowStart)),
         fetchAllRows('audit_log', 'data_hora', false, q => q.gte('data_hora', windowStart)),
     ]);
-    if (bErr || aErr) return;
-    state.bookings = (bookings || []).map(mapBookingFromDb);
-    state.auditLog = (audit || []).map(mapAuditFromDb);
+    if (bErr || aErr || state.currentSite !== antes.site) return;
+    reconcileBookings(bookings, antes.bookings);
+    state.auditLog = mergeAuditLog(audit, antes.auditIds);
     renderCorreiasPanel();
 }
 
