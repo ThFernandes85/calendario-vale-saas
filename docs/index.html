@@ -3874,13 +3874,14 @@ async function confirmFixReason(id) {
     renderCharts();
 }
 
-// OM encerrada como Pendente Vale por engano (o serviço foi feito na data) ->
-// passa pra Realizada, exigindo as fotos e o motivo. Só Limpeza Sodexo (Horas
-// Perdidas também nasce PENDENTE_VALE) e nunca em site com aprovação do
-// cliente: no S11D quem decide é a Vale, isso pularia a aprovação dela.
+// OM encerrada como Pendente (Vale ou Sodexo) por engano (o serviço foi feito
+// na data) -> passa pra Realizada, exigindo as fotos e o motivo. Só Limpeza
+// Sodexo (Horas Perdidas também nasce PENDENTE_VALE) e nunca em site com
+// aprovação do cliente: no S11D quem decide é a Vale, isso pularia a aprovação dela.
+const MARK_DONE_FROM = ['PENDENTE_VALE', 'PENDENTE_SODEXO'];
 function canMarkAsDone(booking) {
     return canFixPhotos() && !isClientApprovalSite()
-        && booking.type === SODEXO_CLEANING_TYPE && booking.closureStatus === 'PENDENTE_VALE';
+        && booking.type === SODEXO_CLEANING_TYPE && MARK_DONE_FROM.includes(booking.closureStatus);
 }
 
 function openMarkDoneModal(id) {
@@ -3892,8 +3893,8 @@ function openMarkDoneModal(id) {
         <div class="modal-body">
             <div class="m-info-row"><span>OM</span><b>${escapeHtml(booking.om || '—')}</b></div>
             <div class="m-info-row"><span>Data do Serviço</span><b>${formatDateBR(booking.date)} — ${minutesToTime(booking.startMin)} às ${minutesToTime(booking.endMin)}</b></div>
-            <div class="m-info-row"><span>Observação atual (Pendente Vale)</span><b>${escapeHtml(booking.closureReason || '—')}</b></div>
-            <div style="font-size:12px; color:var(--text-secondary); margin-top:10px;">Isto aumenta as OMs realizadas e reduz as pendentes Vale deste período. Se o serviço foi feito em outro dia, não use esta opção.</div>
+            <div class="m-info-row"><span>Observação atual (${escapeHtml(CLOSURE_STATUS_LABELS[booking.closureStatus] || booking.closureStatus)})</span><b>${escapeHtml(booking.closureReason || '—')}</b></div>
+            <div style="font-size:12px; color:var(--text-secondary); margin-top:10px;">Isto aumenta as OMs realizadas e reduz as ${booking.closureStatus === 'PENDENTE_SODEXO' ? 'pendentes Sodexo (a nota de aderência sobe)' : 'pendentes Vale'} deste período. Se o serviço foi feito em outro dia, não use esta opção.</div>
             <div style="display:flex; gap:12px; margin-top:12px; flex-wrap:wrap;">
                 ${closurePhotoSlotsFor(booking).map(slot => `
                 <div style="flex:1; min-width:140px;">
@@ -3964,6 +3965,7 @@ async function confirmMarkDone(id) {
     }
 
     const anterior = booking.closureReason || '';
+    const statusAnterior = booking.closureStatus;
     const uploaded = await uploadClosurePhotos(booking, photos, booking);
     if (uploaded.failed) { reativar(); return; }
 
@@ -3973,7 +3975,7 @@ async function confirmMarkDone(id) {
     const { data, error } = await sb.from('bookings').update({
         closure_status: 'ENCERRADA', closure_reason: observacao,
         closure_photo_before: uploaded.before, closure_photo_after: uploaded.after, closure_photos_extra: uploaded.extra
-    }).eq('id', id).eq('closure_status', 'PENDENTE_VALE').select('id');
+    }).eq('id', id).eq('closure_status', statusAnterior).select('id');
     if (error || !data || !data.length) {
         toast('Erro ao corrigir a OM: ' + (error ? error.message : 'nenhum registro foi alterado (verifique sua permissão ou atualize a página).'), 'error');
         reativar();
@@ -3983,12 +3985,108 @@ async function confirmMarkDone(id) {
     booking.closurePhotoBefore = uploaded.before; booking.closurePhotoAfter = uploaded.after; booking.closurePhotosExtra = uploaded.extra;
     const auditou = await addAuditEntry({
         tag: booking.tag, acao: `${booking.type} (Marcada como Realizada — correção)`,
-        justificativa: `Corrigida por ${activeProfile().user} (${state.profileKey}). Desfecho anterior: Pendente Vale. Observação anterior: "${anterior || '—'}" | Nova observação: "${observacao}" | Motivo: "${motivo}" | Declarou que o serviço foi feito na data da OM e que as fotos são dele.`,
+        justificativa: `Corrigida por ${activeProfile().user} (${state.profileKey}). Desfecho anterior: ${CLOSURE_STATUS_LABELS[statusAnterior] || statusAnterior}. Observação anterior: "${anterior || '—'}" | Nova observação: "${observacao}" | Motivo: "${motivo}" | Declarou que o serviço foi feito na data da OM e que as fotos são dele.`,
         om: booking.om, agendamentoData: booking.date, agendamentoHorario: `${minutesToTime(booking.startMin)}–${minutesToTime(booking.endMin)}`
     });
     closeModal();
     if (auditou) toast('OM marcada como realizada.');
     else toast('A OM foi corrigida, mas a auditoria NÃO foi gravada. Anote a OM e o motivo.', 'error');
+    renderWeekGrid(); renderAtivos(); renderDashboard(); renderCharts();
+}
+
+// O inverso: OM fechada como Encerrada por engano (o serviço não foi feito).
+// Mesmas regras de perfil/site do canMarkAsDone. As fotos saem do lançamento
+// (pendência não tem evidência de serviço e o BOOK mostraria fotos de um
+// serviço que não aconteceu), mas os links vão inteiros pra auditoria e os
+// arquivos continuam no Storage.
+function canMarkAsPending(booking) {
+    return canFixPhotos() && !isClientApprovalSite()
+        && booking.type === SODEXO_CLEANING_TYPE && booking.closureStatus === 'ENCERRADA';
+}
+
+function openMarkPendingModal(id) {
+    const booking = state.bookings.find(b => b.id === id);
+    if (!booking) return;
+    if (!canMarkAsPending(booking)) { showAccessDenied('Este lançamento não pode ser marcado como pendente por este perfil.'); return; }
+    const opcoes = closureOutcomesFor(booking).filter(o => MARK_DONE_FROM.includes(o.value));
+    const temFoto = !!(booking.closurePhotoBefore || booking.closurePhotoAfter || (booking.closurePhotosExtra || []).length);
+    openModal(`
+        <div class="modal-header"><h3>Marcar como Pendente — ${escapeHtml(booking.tag)}</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
+        <div class="modal-body">
+            <div class="m-info-row"><span>OM</span><b>${escapeHtml(booking.om || '—')}</b></div>
+            <div class="m-info-row"><span>Data do Serviço</span><b>${formatDateBR(booking.date)} — ${minutesToTime(booking.startMin)} às ${minutesToTime(booking.endMin)}</b></div>
+            <div class="m-info-row"><span>Observação atual (Encerrado)</span><b>${escapeHtml(booking.closureReason || '—')}</b></div>
+            <div class="m-field" style="margin-top:12px;">
+                <label>Novo desfecho *</label>
+                <select id="pend-status">
+                    <option value="">Selecione...</option>
+                    ${opcoes.map(o => `<option value="${o.value}">${escapeHtml(o.label)}</option>`).join('')}
+                </select>
+                <div id="pend-status-hint" style="font-size:12px; color:var(--text-secondary); margin-top:6px;"></div>
+            </div>
+            <div class="m-field" style="margin-top:8px;">
+                <label>Nova observação (sai no Book) *</label>
+                <textarea id="pend-observation" rows="2"></textarea>
+            </div>
+            <div class="m-field" style="margin-top:8px;">
+                <label>Motivo da correção (fica na auditoria) *</label>
+                <textarea id="pend-motive" rows="2"></textarea>
+            </div>
+            <div style="font-size:12px; color:var(--text-secondary); margin-top:10px;">
+                Isto reduz as OMs realizadas deste período.${temFoto ? ' As fotos saem do lançamento e do Book; os links ficam guardados na auditoria.' : ''}
+            </div>
+        </div>
+        <div class="modal-footer">
+            <button class="btn-secondary" onclick="closeModal()">Cancelar</button>
+            <button class="btn-primary" onclick="confirmMarkPending('${booking.id}')">Marcar como Pendente</button>
+        </div>
+    `);
+    const sel = document.getElementById('pend-status');
+    sel.addEventListener('change', () => {
+        const o = opcoes.find(x => x.value === sel.value);
+        document.getElementById('pend-status-hint').textContent = o ? o.hint : '';
+    });
+}
+
+async function confirmMarkPending(id) {
+    const booking = state.bookings.find(b => b.id === id);
+    if (!booking) return;
+    if (!canMarkAsPending(booking)) { showAccessDenied('Este lançamento não pode ser marcado como pendente por este perfil.'); return; }
+    const novoStatus = document.getElementById('pend-status').value;
+    const observacao = document.getElementById('pend-observation').value.trim();
+    const motivo = document.getElementById('pend-motive').value.trim();
+    if (!MARK_DONE_FROM.includes(novoStatus)) { toast('Escolha o novo desfecho: Pendente Vale ou Pendente Sodexo.', 'error'); return; }
+    if (observacao.length < 5) { toast('Informe a nova observação (mínimo 5 caracteres).', 'error'); return; }
+    if (motivo.length < 5) { toast('Informe o motivo da correção (mínimo 5 caracteres).', 'error'); return; }
+
+    const confirmBtn = document.querySelector('#modal-box .modal-footer .btn-primary');
+    if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = 'Salvando...'; }
+    const anterior = booking.closureReason || '';
+    const fotos = [
+        booking.closurePhotoBefore && `antes: ${booking.closurePhotoBefore}`,
+        booking.closurePhotoAfter && `depois: ${booking.closurePhotoAfter}`,
+        ...(booking.closurePhotosExtra || []).filter(p => p && p.url).map(p => `${p.tipo}: ${p.url}`)
+    ].filter(Boolean);
+
+    const { data, error } = await sb.from('bookings').update({
+        closure_status: novoStatus, closure_reason: observacao,
+        closure_photo_before: null, closure_photo_after: null, closure_photos_extra: []
+    }).eq('id', id).eq('closure_status', 'ENCERRADA').select('id');
+    if (error || !data || !data.length) {
+        toast('Erro ao corrigir a OM: ' + (error ? error.message : 'nenhum registro foi alterado (verifique sua permissão ou atualize a página).'), 'error');
+        if (confirmBtn) { confirmBtn.disabled = false; confirmBtn.textContent = 'Marcar como Pendente'; }
+        return;
+    }
+    booking.closureStatus = novoStatus; booking.closureReason = observacao;
+    booking.closurePhotoBefore = null; booking.closurePhotoAfter = null; booking.closurePhotosExtra = [];
+    const auditou = await addAuditEntry({
+        tag: booking.tag, acao: `${booking.type} (Marcada como ${CLOSURE_STATUS_LABELS[novoStatus]} — correção)`,
+        justificativa: `Corrigida por ${activeProfile().user} (${state.profileKey}). Desfecho anterior: Encerrado. Observação anterior: "${anterior || '—'}" | Nova observação: "${observacao}" | Motivo: "${motivo}"${fotos.length ? ` | Fotos retiradas do lançamento (arquivos mantidos): ${fotos.join(' ; ')}` : ''}`,
+        om: booking.om, agendamentoData: booking.date, agendamentoHorario: `${minutesToTime(booking.startMin)}–${minutesToTime(booking.endMin)}`
+    });
+    closeModal();
+    if (auditou) toast(`OM marcada como ${CLOSURE_STATUS_LABELS[novoStatus]}.`);
+    else toast('A OM foi corrigida, mas a auditoria NÃO foi gravada. Anote a OM, o motivo e os links das fotos.', 'error');
     renderWeekGrid(); renderAtivos(); renderDashboard(); renderCharts();
 }
 
@@ -7740,6 +7838,7 @@ function renderClosedBookings() {
             <td>
                 ${canFixPhotos() && b.type === SODEXO_CLEANING_TYPE && FIXABLE_PHOTO_STATUSES.includes(b.closureStatus) ? `<button class="btn-secondary" style="padding:5px 9px; font-size:11px; margin-right:6px;" onclick="openFixPhotosModal('${b.id}')">Corrigir Fotos</button>` : ''}
                 ${canMarkAsDone(b) ? `<button class="btn-secondary" style="padding:5px 9px; font-size:11px; margin-right:6px;" onclick="openMarkDoneModal('${b.id}')">Marcar como Realizada</button>` : ''}
+                ${canMarkAsPending(b) ? `<button class="btn-secondary" style="padding:5px 9px; font-size:11px; margin-right:6px;" onclick="openMarkPendingModal('${b.id}')">Marcar como Pendente</button>` : ''}
                 ${canFixPhotos() ? `<button class="btn-secondary" style="padding:5px 9px; font-size:11px; margin-right:6px;" onclick="openFixReasonModal('${b.id}')">Corrigir Observação</button>` : ''}
                 ${canDeleteBooking() ? `<button class="btn-danger" style="padding:5px 9px; font-size:11px;" onclick="openDeleteBookingModal('${b.id}')">Excluir</button>` : '—'}
             </td>
