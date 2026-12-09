@@ -1042,6 +1042,51 @@ insert into public.equipment (site_key, area_code, tag) values
 on conflict (site_key, tag) do nothing;
 
 -- ============================================================
+-- LINK PÚBLICO DO REPORT DO DIA (página com fotos pra fiscal da Vale)
+-- Ao enviar o report pelo WhatsApp, o app grava aqui uma FOTO do relatório
+-- (snapshot: OMs, status, motivos e URLs das fotos) sob um token aleatório.
+-- Quem tem o link (sem login) lê só esse snapshot, por 30 dias, pela função
+-- get_daily_report -- a tabela em si não tem leitura pública. As fotos em si
+-- já são públicas (bucket closure-photos), então nada novo é exposto além
+-- do que o criador do link escolheu mandar.
+-- ============================================================
+create table if not exists public.daily_report_links (
+  token text primary key check (char_length(token) >= 20),
+  site_key text not null references public.sites(key) on delete cascade,
+  report_date date not null,
+  snapshot jsonb not null check (octet_length(snapshot::text) < 2000000),
+  created_by uuid not null default auth.uid(),
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null default (now() + interval '30 days')
+);
+alter table public.daily_report_links enable row level security;
+
+-- Cria quem tem perfil (Visitante, sem linha em profiles, não) e acesso ao site.
+drop policy if exists "daily_report_links_insert" on public.daily_report_links;
+create policy "daily_report_links_insert" on public.daily_report_links for insert
+  to authenticated
+  with check (
+    public.my_company() is not null
+    and public.has_site_access(site_key)
+    and created_by = auth.uid()
+  );
+-- Lista só os próprios links (Admin vê todos do site).
+drop policy if exists "daily_report_links_select" on public.daily_report_links;
+create policy "daily_report_links_select" on public.daily_report_links for select
+  to authenticated
+  using (created_by = auth.uid() or (public.is_admin() and public.has_site_access(site_key)));
+
+-- Leitura pública POR TOKEN: devolve o snapshot (ou null se não existir/venceu).
+create or replace function public.get_daily_report(p_token text)
+returns jsonb language sql stable security definer set search_path = public as $$
+  select snapshot || jsonb_build_object('expires_at', expires_at)
+  from public.daily_report_links
+  where token = p_token and expires_at > now();
+$$;
+revoke all on function public.get_daily_report(text) from public;
+grant execute on function public.get_daily_report(text) to anon, authenticated;
+
+-- ============================================================
 -- PRIMEIRO ADMIN (rode manualmente, uma vez, fora do bloco acima)
 -- Depois de criar o usuário (com seu e-mail real) em
 -- Authentication > Users > Add user (no painel do Supabase),

@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<!-- O token está na URL: sem Referer, ele não vaza pro servidor das fotos. -->
+<meta name="referrer" content="no-referrer">
+<title>Report Diário — TerraVia Ops</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f1f5f9; color: #0f172a; line-height: 1.4; }
+.wrap { max-width: 880px; margin: 0 auto; padding: 16px 14px 40px; }
+header.top { background: #0f172a; color: #fff; padding: 18px 16px; }
+header.top .in { max-width: 880px; margin: 0 auto; }
+header.top .brand { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; opacity: .7; }
+header.top h1 { font-size: 20px; margin: 4px 0 2px; }
+header.top .sub { font-size: 13.5px; opacity: .85; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin: 16px 0; }
+.card { background: #fff; border-radius: 10px; padding: 12px 14px; border-left: 4px solid var(--c, #94a3b8); box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+.card .l { font-size: 12px; color: #475569; }
+.card .v { font-size: 26px; font-weight: 700; }
+.card .p { font-size: 12px; color: #64748b; }
+.filters { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 14px; }
+.chip { border: 1px solid #cbd5e1; background: #fff; border-radius: 999px; padding: 7px 14px; font-size: 13.5px; cursor: pointer; }
+.chip.on { background: #0f172a; color: #fff; border-color: #0f172a; }
+details.area { background: #fff; border-radius: 12px; margin-bottom: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+details.area > summary { cursor: pointer; padding: 14px 16px; font-weight: 700; display: flex; justify-content: space-between; gap: 10px; list-style: none; }
+details.area > summary::-webkit-details-marker { display: none; }
+details.area > summary .meta { font-weight: 500; font-size: 13px; color: #475569; }
+.items { padding: 0 12px 12px; display: grid; gap: 10px; }
+.item { border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; border-left: 4px solid var(--c, #94a3b8); }
+.item .row1 { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; align-items: baseline; }
+.item .tag { font-weight: 700; font-size: 15px; }
+.item .om { font-size: 13px; color: #475569; }
+.badge { font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: var(--c, #94a3b8); color: #fff; }
+.item .desc, .item .hora { font-size: 12.5px; color: #64748b; }
+.item .reason { font-size: 14px; margin-top: 6px; }
+.photos { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.ph { width: 140px; }
+.ph button { display: block; width: 140px; height: 105px; padding: 0; border: 1px solid #cbd5e1; border-radius: 8px; background: #e2e8f0; overflow: hidden; cursor: zoom-in; }
+.ph img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.ph span { display: block; font-size: 12px; color: #475569; text-align: center; margin-top: 2px; }
+.nophoto { font-size: 12.5px; color: #94a3b8; margin-top: 6px; }
+.msg { text-align: center; padding: 60px 20px; color: #475569; }
+.msg h2 { color: #0f172a; }
+.foot { font-size: 12px; color: #64748b; text-align: center; margin-top: 24px; }
+#lb { position: fixed; inset: 0; background: rgba(0,0,0,.88); display: none; align-items: center; justify-content: center; z-index: 10; padding: 10px; cursor: zoom-out; }
+#lb.on { display: flex; }
+#lb img { max-width: 100%; max-height: 100%; object-fit: contain; }
+#lb .cap { position: absolute; bottom: 12px; left: 0; right: 0; text-align: center; color: #fff; font-size: 14px; }
+@media print {
+  header.top { background: none; color: #000; padding: 0; }
+  .filters { display: none; }
+  details.area { box-shadow: none; border: 1px solid #ccc; break-inside: avoid-page; }
+  details.area:not([open]) > .items { display: grid; }
+  .ph button { cursor: default; }
+}
+</style>
+</head>
+<body>
+<header class="top"><div class="in">
+    <div class="brand">TerraVia Ops · Report diário</div>
+    <h1 id="h-title">Carregando…</h1>
+    <div class="sub" id="h-sub"></div>
+</div></header>
+<div class="wrap" id="app"><div class="msg">Carregando o relatório…</div></div>
+<div id="lb"><img alt=""><div class="cap"></div></div>
+
+<script>
+// Página pública (sem login): lê só o snapshot gravado quando o report foi
+// enviado, pela função get_daily_report do Supabase. Todo texto vem do banco
+// e é inserido com textContent; as fotos só são aceitas se forem do bucket
+// público de fotos de encerramento (um snapshot forjado não consegue
+// carregar imagem/link de outro lugar).
+const SUPABASE_URL = 'https://ybgszlflvzxepywbjkyo.supabase.co';
+const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InliZ3N6bGZsdnp4ZXB5d2Jqa3lvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODM3MDU1MDQsImV4cCI6MjA5OTI4MTUwNH0.uvjTUKXT7nxtCw1gfmYEWATOKcVvzlklCa_1dyjGUz8';
+const PHOTO_PREFIX = SUPABASE_URL + '/storage/v1/object/public/closure-photos/';
+
+const CATS = {
+    done:       { label: 'Realizada',                 color: '#16a34a', pend: false },
+    pendSodexo: { label: 'Pendente Sodexo',           color: '#dc2626', pend: true },
+    pendVale:   { label: 'Pendente Vale',             color: '#ea580c', pend: true },
+    reprog:     { label: 'Reprogramada',              color: '#2563eb', pend: true },
+    aguardando: { label: 'Aguardando aprovação Vale', color: '#7c3aed', pend: true },
+    aberta:     { label: 'Sem encerramento',          color: '#64748b', pend: true },
+};
+const ORDER = ['pendSodexo', 'pendVale', 'reprog', 'aguardando', 'aberta', 'done'];
+
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const app = document.getElementById('app');
+const fmtDate = d => { const [y, m, dd] = String(d || '').split('-'); return dd ? `${dd}/${m}/${y}` : ''; };
+const pct = (n, t) => t ? Math.round(n / t * 100) + '%' : '—';
+
+function showMessage(title, text) {
+    document.getElementById('h-title').textContent = 'Report diário';
+    app.replaceChildren();
+    const m = el('div', 'msg'); m.append(el('h2', null, title), el('p', null, text)); app.append(m);
+}
+
+async function load() {
+    const token = new URLSearchParams(location.search).get('t') || '';
+    if (!/^[A-Za-z0-9]{20,64}$/.test(token)) return showMessage('Link inválido', 'Este endereço não é um link de report válido.');
+    let data;
+    try {
+        const res = await fetch(SUPABASE_URL + '/rest/v1/rpc/get_daily_report', {
+            method: 'POST',
+            headers: { apikey: SUPABASE_ANON_KEY, Authorization: 'Bearer ' + SUPABASE_ANON_KEY, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ p_token: token }),
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        data = await res.json();
+    } catch (e) {
+        return showMessage('Não foi possível carregar', 'Verifique sua conexão e tente abrir o link de novo.');
+    }
+    if (!data || !Array.isArray(data.areas)) return showMessage('Link expirado ou inexistente', 'Peça um novo envio do report ao encarregado responsável.');
+    render(data);
+}
+
+function photoOk(u) { return typeof u === 'string' && u.startsWith(PHOTO_PREFIX) && !/[\s"'<>]/.test(u); }
+
+function render(d) {
+    const un = d.unit === 'Atividades' ? 'Atividades' : 'OMs';
+    document.title = `Report ${fmtDate(d.date)} — ${d.site || ''}`;
+    document.getElementById('h-title').textContent = `Report diário — ${fmtDate(d.date)}`;
+    document.getElementById('h-sub').textContent = [d.site, d.areaLabel].filter(Boolean).join(' · ');
+    app.replaceChildren();
+    const t = d.totals || {};
+    const cards = el('div', 'cards');
+    const card = (label, v, color, extra) => { const c = el('div', 'card'); c.style.setProperty('--c', color); c.append(el('div', 'l', label), el('div', 'v', String(v))); if (extra) c.append(el('div', 'p', extra)); cards.append(c); };
+    card(`${un} programadas`, t.total || 0, '#0ea5e9');
+    card('Realizadas', t.done || 0, CATS.done.color, pct(t.done || 0, t.total || 0));
+    card('Pendente Sodexo', t.pendSodexo || 0, CATS.pendSodexo.color);
+    card('Pendente Vale', t.pendVale || 0, CATS.pendVale.color);
+    if (t.reprog) card('Reprogramadas', t.reprog, CATS.reprog.color);
+    if (t.aguardando) card('Aguardando aprovação', t.aguardando, CATS.aguardando.color);
+    if (t.aberta) card('Sem encerramento', t.aberta, CATS.aberta.color);
+    app.append(cards);
+    if (d.note) { const n = el('div', 'item'); n.style.setProperty('--c', '#0ea5e9'); n.append(el('div', 'reason', 'Observação: ' + d.note)); n.style.marginBottom = '12px'; app.append(n); }
+
+    const filters = el('div', 'filters');
+    let mode = 'all';
+    const mk = (key, label) => { const b = el('button', 'chip' + (key === mode ? ' on' : ''), label); b.type = 'button'; b.dataset.k = key; b.onclick = () => { mode = key; filters.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.k === key)); apply(); }; filters.append(b); };
+    mk('all', 'Todas'); mk('pend', 'Só pendências'); mk('done', 'Só realizadas');
+    app.append(filters);
+
+    const itemEls = [];
+    (d.areas || []).forEach(a => {
+        const det = el('details', 'area'); det.open = true;
+        const sum = el('summary'); sum.append(el('span', null, a.name || 'Sem área'), el('span', 'meta', `${a.done || 0} de ${a.total || 0} realizadas (${pct(a.done || 0, a.total || 0)})`));
+        det.append(sum);
+        const box = el('div', 'items');
+        const items = (a.items || []).slice().sort((x, y) => ORDER.indexOf(x.cat) - ORDER.indexOf(y.cat) || String(x.tag).localeCompare(String(y.tag)));
+        items.forEach(it => {
+            const cat = CATS[it.cat] || CATS.aberta;
+            const c = el('div', 'item'); c.style.setProperty('--c', cat.color);
+            const r1 = el('div', 'row1');
+            const left = el('div'); left.append(el('span', 'tag', it.tag || ''), el('span', 'om', it.om ? '  ·  OM ' + it.om : ''));
+            const b = el('span', 'badge', cat.label + (it.extra ? ' (extra)' : '')); b.style.setProperty('--c', cat.color);
+            r1.append(left, b); c.append(r1);
+            const info = [it.hora, it.desc].filter(Boolean).join(' · ');
+            if (info) c.append(el('div', 'hora', info));
+            if (it.reason) c.append(el('div', 'reason', it.reason));
+            const photos = (it.photos || []).filter(p => photoOk(p.u));
+            if (photos.length) {
+                const ph = el('div', 'photos');
+                photos.forEach(p => {
+                    const w = el('div', 'ph'); const btn = el('button'); btn.type = 'button';
+                    const img = el('img'); img.loading = 'lazy'; img.alt = `${p.t || 'Foto'} — ${it.tag}`; img.src = p.u; btn.append(img);
+                    btn.onclick = () => openLb(p.u, `${it.tag}${it.om ? ' · OM ' + it.om : ''} — ${p.t || ''}`);
+                    w.append(btn, el('span', null, p.t || 'Foto')); ph.append(w);
+                });
+                c.append(ph);
+            } else if (it.cat === 'done') c.append(el('div', 'nophoto', 'Sem fotos registradas.'));
+            itemEls.push({ node: c, pend: cat.pend });
+            box.append(c);
+        });
+        if (!items.length) box.append(el('div', 'nophoto', 'Nenhuma atividade programada nesta área.'));
+        det.append(box); app.append(det);
+    });
+    function apply() { itemEls.forEach(i => { i.node.style.display = (mode === 'all' || (mode === 'pend') === i.pend) ? '' : 'none'; }); }
+
+    const foot = el('div', 'foot');
+    foot.textContent = `Gerado em ${d.generatedAt ? new Date(d.generatedAt).toLocaleString('pt-BR') : '—'} pelo TerraVia Ops (Sodexo)` + (d.expires_at ? ` · link válido até ${new Date(d.expires_at).toLocaleDateString('pt-BR')}` : '');
+    app.append(foot);
+}
+
+const lb = document.getElementById('lb');
+function openLb(u, cap) { lb.querySelector('img').src = u; lb.querySelector('.cap').textContent = cap; lb.classList.add('on'); }
+lb.onclick = () => { lb.classList.remove('on'); lb.querySelector('img').removeAttribute('src'); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape') lb.onclick(); });
+load();
+</script>
+</body>
+</html>

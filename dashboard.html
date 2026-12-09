@@ -561,6 +561,9 @@ body.book-preview-mode .book-preview-toolbar {
 /* contain, não cover: o BOOK é evidência -- cortar as bordas pra preencher o
    quadrado escondia parte da cena (piso, canto com carimbo da câmera). */
 .book-photo-box img { width: 100%; height: 100%; object-fit: contain; display: block; }
+/* Legenda no rodapé de cada foto: a data da OM (não o horário em que a foto
+   foi tirada -- esse continua sendo o carimbo da própria câmera na imagem). */
+.book-photo-caption { width: 280px; max-width: 100%; margin-top: 4px; font-size: 11px; color: #333; text-align: center; }
 .book-photo-box .book-photo-fail-msg { display: none; font-size: 11px; color: #c00; text-align: center; padding: 8px; }
 .book-photo-box.failed img { display: none; }
 .book-photo-box.failed .book-photo-fail-msg { display: block; }
@@ -1931,9 +1934,10 @@ body.book-preview-mode .book-preview-toolbar {
             <textarea id="daily-report-text" rows="22" style="width:100%; font-family: ui-monospace, Consolas, monospace; font-size:13px; line-height:1.45;"></textarea>
             <div style="font-size:12px; color:var(--text-secondary); margin-top:6px;">
                 Pode editar o texto à mão antes de enviar. Trocar a data, a observação ou clicar em "Atualizar texto" refaz o texto a partir do sistema.
-                O WhatsApp abre com a mensagem pronta; é só escolher o grupo e enviar (fotos não vão anexadas).
+                O botão "Incluir link com as fotos" acrescenta ao texto um link (válido por 30 dias) para uma página com as OMs, os motivos e as fotos de antes/depois. O WhatsApp abre com a mensagem pronta; é só escolher o grupo e enviar.
             </div>
             <div style="display:flex; gap:10px; margin-top:12px; flex-wrap:wrap;">
+                <button class="btn-secondary" id="btn-daily-report-link">📎 Incluir link com as fotos</button>
                 <button class="btn-primary" id="btn-daily-report-send">Enviar no WhatsApp</button>
                 <button class="btn-secondary" id="btn-daily-report-copy">Copiar texto</button>
             </div>
@@ -2433,6 +2437,7 @@ function canLiberarPortaria() { return state.profileKey === 'PORTARIA' || state.
    HELPERS DE DATA/HORA
    ========================================================= */
 function pad(n) { return String(n).padStart(2, '0'); }
+function dateNDaysAgo(n) { const d = new Date(); d.setDate(d.getDate() - n); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
 function todayStr() { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
 function nowHour() { return new Date().getHours(); }
 function nowMinutes() { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); }
@@ -7331,7 +7336,7 @@ function dailyReportData(dateStr, onlyAreas) {
     });
     const rank = k => { const i = onlyAreas ? onlyAreas.indexOf(k) : -1; return i < 0 ? 999 : i; };
     const list = [...areas.values()].sort((x, y) => rank(x.key) - rank(y.key) || x.label.localeCompare(y.label, 'pt-BR'));
-    return { totals, areas: list, extrasDone };
+    return { totals, areas: list, extrasDone, rows, counted };
 }
 
 const DAILY_CAT_META = {
@@ -7407,6 +7412,96 @@ function buildDailyReportText(dateStr, note, areaKey) {
     return L.join('\n');
 }
 
+// ---- Link público com fotos (página docs/relatorio.html) ----
+// Grava uma FOTO do report (OMs, status, motivos, URLs das fotos) em
+// daily_report_links sob um token aleatório; quem tem o link lê só isso, por
+// 30 dias. As fotos já são públicas (bucket closure-photos).
+const DAILY_LINK_MARK = '📎 *Fotos e detalhes:*';
+const DAILY_LINK_BTN_LABEL = '📎 Incluir link com as fotos';
+const DAILY_PHOTO_ORDER = ['antes', 'durante', 'depois'];
+
+function buildDailyReportSnapshot(dateStr, areasValue, note) {
+    const sel = dailyResolveAreas(areasValue);
+    const d = dailyReportData(dateStr, sel);
+    const countedIds = new Set(d.counted.map(b => b.id));
+    const groups = new Map();
+    d.rows.forEach(b => { const k = b.area || 'SEM_AREA'; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(b); });
+    const rank = k => { const i = sel ? sel.indexOf(k) : -1; return i < 0 ? 999 : i; };
+    const clip = (t, n) => String(t || '').slice(0, n);
+    const itemOf = b => {
+        const labels = {};
+        closurePhotoSlotsFor(b).forEach(sl => { labels[sl.tipo] = sl.label; });
+        const labelOf = tipo => labels[tipo] || (String(tipo || 'Foto').charAt(0).toUpperCase() + String(tipo || 'foto').slice(1));
+        const photos = [];
+        if (b.closurePhotoBefore) photos.push({ tipo: 'antes', url: b.closurePhotoBefore });
+        (b.closurePhotosExtra || []).forEach(x => { if (x && x.url) photos.push({ tipo: x.tipo, url: x.url }); });
+        if (b.closurePhotoAfter) photos.push({ tipo: 'depois', url: b.closurePhotoAfter });
+        photos.sort((x, y) => (DAILY_PHOTO_ORDER.indexOf(x.tipo) + 1 || 9) - (DAILY_PHOTO_ORDER.indexOf(y.tipo) + 1 || 9));
+        return {
+            tag: clip(b.tag, 60), om: clip(b.om, 40), desc: clip(b.activityDescription, 200), cat: dailyCategory(b),
+            reason: clip(b.closureReason, 600), hora: `${minutesToTime(b.startMin)}–${minutesToTime(b.endMin)}`,
+            extra: !!b.isExtra && !countedIds.has(b.id) || undefined,
+            photos: photos.map(x => ({ t: labelOf(x.tipo), u: x.url }))
+        };
+    };
+    const areas = [...groups.entries()].sort((x, y) => rank(x[0]) - rank(y[0]) || dailyAreaName(x[1][0].area).localeCompare(dailyAreaName(y[1][0].area), 'pt-BR'))
+        .map(([k, bs]) => {
+            const c = bs.filter(b => countedIds.has(b.id));
+            return { name: dailyAreaName(bs[0].area), total: c.length, done: c.filter(b => dailyCategory(b) === 'done').length, items: bs.map(itemOf) };
+        });
+    const t = d.totals;
+    return {
+        v: 1, site: dailyCleanName(SITES[state.currentSite] || state.currentSite), date: dateStr,
+        areaLabel: sel ? sel.map(dailyAreaName).join(', ') : 'Todas as áreas',
+        unit: isClientApprovalSite() ? 'Atividades' : 'OMs', generatedAt: new Date().toISOString(),
+        note: clip(dailyCleanText(note), 300),
+        totals: { total: t.total, done: t.done, pendSodexo: t.pendSodexo, pendVale: t.pendVale, reprog: t.reprog, aguardando: t.aguardando, aberta: t.aberta },
+        areas
+    };
+}
+
+async function createDailyReportLink(dateStr, areasValue, note) {
+    const ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(24)), b => ALPHA[b % ALPHA.length]).join('');
+    const { error } = await sb.from('daily_report_links').insert({
+        token, site_key: state.currentSite, report_date: dateStr, snapshot: buildDailyReportSnapshot(dateStr, areasValue, note)
+    });
+    if (error) return { error };
+    return { url: new URL('relatorio.html', location.href).href + '?t=' + token };
+}
+
+// Gera o link e cola no fim do texto. É um passo à parte (e não dentro do
+// "Enviar") porque abrir o WhatsApp depois de uma espera de rede costuma ser
+// bloqueado pelo navegador do celular -- assim o "Enviar" continua instantâneo.
+async function attachDailyReportLink(textId, btnId, dateStr, areasValue, note) {
+    const btn = document.getElementById(btnId), ta = document.getElementById(textId);
+    if (!btn || !ta || ta.value.includes(DAILY_LINK_MARK)) return;
+    if (!navigator.onLine) { toast('Sem internet: o link com fotos só pode ser gerado online.', 'error'); return; }
+    if (state.profileKey === 'VISITANTE') { toast('Visitante não pode gerar link de report.', 'error'); return; }
+    const ver = ta.dataset.ver;
+    btn.disabled = true; btn.textContent = 'Gerando link...';
+    const r = await createDailyReportLink(dateStr, areasValue, note);
+    if (r.error) {
+        const falta = /daily_report_links|does not exist|42P01|schema cache/i.test(r.error.message || '') || r.error.code === '42P01';
+        toast(falta ? 'O recurso de link ainda não foi ativado no banco (falta rodar o SQL no Supabase). Envie só o texto por enquanto.'
+                    : 'Erro ao gerar o link: ' + r.error.message, 'error');
+        resetDailyLinkButton(btnId); return;
+    }
+    // O texto foi refeito enquanto o link era gerado (mudou área/data/obs.):
+    // o link não bate mais com ele -- descarta.
+    if (ta.dataset.ver !== ver) { toast('O texto mudou enquanto o link era gerado. Gere o link de novo.', 'warn'); resetDailyLinkButton(btnId); return; }
+    ta.value = ta.value.replace(/\s+$/, '') + `\n\n${DAILY_LINK_MARK} ${r.url}`;
+    btn.textContent = '✓ Link com fotos incluído';
+    toast('Link com fotos incluído no texto.');
+}
+function resetDailyLinkButton(btnId) { const b = document.getElementById(btnId); if (b) { b.disabled = false; b.textContent = DAILY_LINK_BTN_LABEL; } }
+// Texto refeito (ou a linha do link apagada à mão): o link some, o botão volta.
+function dailyTextChanged(textId, btnId, regenerated) {
+    const ta = document.getElementById(textId);
+    if (regenerated) ta.dataset.ver = String((Number(ta.dataset.ver) || 0) + 1);
+    if (!ta.value.includes(DAILY_LINK_MARK)) resetDailyLinkButton(btnId);
+}
+
 function renderDailyReport() {
     const dateEl = document.getElementById('daily-report-date');
     const dateStr = dateEl.value;
@@ -7430,6 +7525,8 @@ function renderDailyReport() {
         warn.textContent = `${t.aberta} ${t.aberta === 1 ? 'OM ainda está' : 'OMs ainda estão'} sem encerramento nesta data. Se já foram feitas, encerre-as antes de enviar o report.`;
     } else { warn.style.display = 'none'; warn.textContent = ''; }
     textEl.value = buildDailyReportText(dateStr, document.getElementById('daily-report-note').value, areaKey);
+    dailyTextChanged('daily-report-text', 'btn-daily-report-link', true);
+    document.getElementById('btn-daily-report-link').disabled = !t.total;
     document.getElementById('btn-daily-report-send').disabled = !t.total;
 }
 
@@ -7476,6 +7573,9 @@ document.getElementById('daily-report-note').addEventListener('input', renderDai
 document.getElementById('daily-report-area').addEventListener('change', renderDailyReport);
 document.getElementById('btn-daily-report-refresh').addEventListener('click', renderDailyReport);
 document.getElementById('btn-daily-report-send').addEventListener('click', () => sendDailyReportWhatsapp());
+document.getElementById('btn-daily-report-link').addEventListener('click', () => attachDailyReportLink('daily-report-text', 'btn-daily-report-link',
+    document.getElementById('daily-report-date').value, document.getElementById('daily-report-area').value, document.getElementById('daily-report-note').value));
+document.getElementById('daily-report-text').addEventListener('input', () => dailyTextChanged('daily-report-text', 'btn-daily-report-link', false));
 document.getElementById('btn-daily-report-copy').addEventListener('click', async () => { if (await copyDailyReport()) toast('Texto copiado.'); });
 
 // Celular do encarregado: cada um escolhe a sua área (TOD, TCLD...) e manda o
@@ -7490,9 +7590,13 @@ function openMobileDailyReport() {
     const validos = [...optionsHtml.matchAll(/value="([^"]+)"/g)].map(m => m[1]);
     const start = validos.includes(saved) ? saved : (dailyGroupValueForUser() || 'ALL');
     openModal(`
-        <div class="modal-header"><h3>Report do Dia — ${formatDateBR(todayStr())}</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
+        <div class="modal-header"><h3>Report do Dia</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
         <div class="modal-body">
             <div class="m-field">
+                <label>Data do report (pode ser um dia anterior)</label>
+                <input type="date" id="mdr-date" max="${todayStr()}" min="${dateNDaysAgo(60)}" value="${todayStr()}">
+            </div>
+            <div class="m-field" style="margin-top:8px;">
                 <label>Suas áreas</label>
                 <select id="mdr-area">${optionsHtml}</select>
             </div>
@@ -7505,6 +7609,7 @@ function openMobileDailyReport() {
                 <label>Texto</label>
                 <textarea id="mdr-text" rows="14" style="font-size:13px; line-height:1.4;"></textarea>
             </div>
+            <button type="button" class="btn-secondary" id="mdr-link" style="width:100%; margin-top:8px;">📎 Incluir link com as fotos</button>
         </div>
         <div class="modal-footer">
             <button class="btn-secondary" id="mdr-copy">Copiar</button>
@@ -7513,18 +7618,26 @@ function openMobileDailyReport() {
     `);
     const areaEl = document.getElementById('mdr-area');
     areaEl.value = start;
+    const dateEl = document.getElementById('mdr-date');
     const refresh = () => {
         const key = areaEl.value;
+        const dateStr = dateEl.value || todayStr();
         try { localStorage.setItem(storeKey, key); } catch (e) {}
-        const d = dailyReportData(todayStr(), dailyResolveAreas(key));
+        const d = dailyReportData(dateStr, dailyResolveAreas(key));
         const warn = document.getElementById('mdr-warning');
         if (d.totals.aberta) {
             warn.style.display = 'block';
             warn.textContent = `${d.totals.aberta} ${d.totals.aberta === 1 ? 'OM ainda está' : 'OMs ainda estão'} sem encerramento. Encerre antes de enviar se já foram feitas.`;
         } else warn.style.display = 'none';
-        document.getElementById('mdr-text').value = buildDailyReportText(todayStr(), document.getElementById('mdr-note').value, key);
+        document.getElementById('mdr-text').value = buildDailyReportText(dateStr, document.getElementById('mdr-note').value, key);
+        dailyTextChanged('mdr-text', 'mdr-link', true);
+        document.getElementById('mdr-link').disabled = !d.totals.total;
         document.getElementById('mdr-send').disabled = !d.totals.total;
     };
+    // Dia anterior pode não estar carregado no aparelho: busca antes de montar.
+    dateEl.addEventListener('change', async () => { await ensureHistoryLoadedFrom(dateEl.value); refresh(); });
+    document.getElementById('mdr-link').addEventListener('click', () => attachDailyReportLink('mdr-text', 'mdr-link', dateEl.value || todayStr(), areaEl.value, document.getElementById('mdr-note').value));
+    document.getElementById('mdr-text').addEventListener('input', () => dailyTextChanged('mdr-text', 'mdr-link', false));
     areaEl.addEventListener('change', refresh);
     document.getElementById('mdr-note').addEventListener('input', refresh);
     document.getElementById('mdr-send').addEventListener('click', () => sendDailyReportWhatsapp('mdr-text'));
@@ -8835,6 +8948,10 @@ function buildAderenciaBookHtml() {
         return header + `<div id="book-cards-wrap" style="padding:20px; color:#444;">${escapeHtml(semNadaTxt)}</div>`;
     }
 
+    // Caixa da foto + legenda com a data do serviço (data da OM).
+    const photoBlock = (b, url) => url
+        ? `<div class="book-photo-box" data-src="${escapeHtml(url)}"><img alt=""><div class="book-photo-fail-msg">Falha ao carregar a foto</div></div><div class="book-photo-caption">Data do serviço: ${formatDateBR(b.date)}</div>`
+        : `<div style="font-size:11px; color:#999;">Sem foto</div>`;
     const cards = itens.map(b => {
         const badge = BOOK_STATUS_BADGE[b.closureStatus] || { bg: '#eee', fg: '#444', label: b.closureStatus };
         return `
@@ -8853,17 +8970,17 @@ function buildAderenciaBookHtml() {
             <div style="display:flex; gap:12px; flex-wrap:wrap;">
                 <div style="flex:1; min-width:200px;">
                     <div style="font-size:11px; font-weight:600; margin-bottom:4px;">${isMaterialsContractSite() ? 'EVIDÊNCIA DE ENTREGA' : 'ANTES'}</div>
-                    ${b.closurePhotoBefore ? `<div class="book-photo-box" data-src="${escapeHtml(b.closurePhotoBefore)}"><img alt=""><div class="book-photo-fail-msg">Falha ao carregar a foto</div></div>` : `<div style="font-size:11px; color:#999;">Sem foto</div>`}
+                    ${photoBlock(b, b.closurePhotoBefore)}
                 </div>
                 ${(b.closurePhotosExtra || []).map(p => `
                 <div style="flex:1; min-width:200px;">
                     <div style="font-size:11px; font-weight:600; margin-bottom:4px;">${escapeHtml((p.tipo || '').toUpperCase())}</div>
-                    ${p.url ? `<div class="book-photo-box" data-src="${escapeHtml(p.url)}"><img alt=""><div class="book-photo-fail-msg">Falha ao carregar a foto</div></div>` : `<div style="font-size:11px; color:#999;">Sem foto</div>`}
+                    ${photoBlock(b, p.url)}
                 </div>`).join('')}
                 ${isMaterialsContractSite() ? '' : `
                 <div style="flex:1; min-width:200px;">
                     <div style="font-size:11px; font-weight:600; margin-bottom:4px;">DEPOIS</div>
-                    ${b.closurePhotoAfter ? `<div class="book-photo-box" data-src="${escapeHtml(b.closurePhotoAfter)}"><img alt=""><div class="book-photo-fail-msg">Falha ao carregar a foto</div></div>` : `<div style="font-size:11px; color:#999;">Sem foto</div>`}
+                    ${photoBlock(b, b.closurePhotoAfter)}
                 </div>`}
             </div>
         </div>

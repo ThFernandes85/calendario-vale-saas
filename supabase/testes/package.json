@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Testes do SQL do módulo Armazém num Postgres local (PGlite). Ferramenta de desenvolvimento, não faz parte do app.",
   "scripts": {
-    "test": "node --test armazem.test.mjs"
+    "test": "node --test armazem.test.mjs relatorio.test.mjs"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.2.17"
