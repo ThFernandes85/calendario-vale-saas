@@ -1017,6 +1017,10 @@ body.book-preview-mode .book-preview-toolbar {
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><rect x="7" y="12" width="3" height="6"/><rect x="13" y="8" width="3" height="10"/><rect x="19" y="5" width="0" height="13"/><path d="M19 5v13"/></svg>
                 <span class="nav-label">Relatórios &amp; Auditoria</span>
             </button>
+            <button class="nav-item" data-view="report-dia" title="Report do Dia (WhatsApp)" style="display:none;">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.2A8.4 8.4 0 0 1 3.6 11.5 8.5 8.5 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z"/></svg>
+                <span class="nav-label">Report do Dia</span>
+            </button>
             <button class="nav-item" data-view="mapacalor" title="Mapa de Calor" style="display:none;">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="5" height="5" rx="1"/><rect x="9.5" y="3" width="5" height="5" rx="1"/><rect x="16" y="3" width="5" height="5" rx="1"/><rect x="3" y="9.5" width="5" height="5" rx="1"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><rect x="16" y="9.5" width="5" height="5" rx="1"/><rect x="3" y="16" width="5" height="5" rx="1"/><rect x="9.5" y="16" width="5" height="5" rx="1"/><rect x="16" y="16" width="5" height="5" rx="1"/></svg>
                 <span class="nav-label">Mapa de Calor</span>
@@ -1899,6 +1903,39 @@ body.book-preview-mode .book-preview-toolbar {
                 </div>
                 <div style="height:16px;"></div>
                 <div id="users-groups"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- VIEW: REPORT DO DIA (texto pronto pro WhatsApp) -->
+    <div class="content-container" id="view-report-dia">
+        <div>
+            <h2 style="font-size: 22px; margin-bottom: 6px; font-weight: 600;">Report do Dia</h2>
+            <p style="color: var(--text-secondary); font-size: 14px;">
+                Monta o report de fim de expediente (programadas, realizadas, pendentes e o motivo de cada uma) com os dados
+                do sistema. Confira o texto, ajuste se precisar e envie pelo WhatsApp.
+            </p>
+        </div>
+        <div class="card-section">
+            <div class="agenda-toolbar">
+                <div class="agenda-field"><label>Data do report</label><input type="date" id="daily-report-date"></div>
+                <div class="agenda-field"><label>Área</label><select id="daily-report-area"><option value="ALL">Todas as áreas</option></select></div>
+                <div class="agenda-field" style="flex:1; min-width:240px;"><label>Observação geral (opcional — entra no final)</label><input type="text" id="daily-report-note" maxlength="300" placeholder="Ex: Chuva forte a partir das 14h"></div>
+                <div class="day-nav"><button class="today-btn" id="btn-daily-report-refresh">Atualizar texto</button></div>
+            </div>
+            <div id="daily-report-warning" style="display:none; margin-top:10px; font-size:12.5px; color:#b45309;"></div>
+            <div id="daily-report-kpis" class="kpi-grid" style="margin-top:14px;"></div>
+        </div>
+        <div class="card-section">
+            <div class="filter-title" style="margin-bottom:8px;">Texto do report</div>
+            <textarea id="daily-report-text" rows="22" style="width:100%; font-family: ui-monospace, Consolas, monospace; font-size:13px; line-height:1.45;"></textarea>
+            <div style="font-size:12px; color:var(--text-secondary); margin-top:6px;">
+                Pode editar o texto à mão antes de enviar. Trocar a data, a observação ou clicar em "Atualizar texto" refaz o texto a partir do sistema.
+                O WhatsApp abre com a mensagem pronta; é só escolher o grupo e enviar (fotos não vão anexadas).
+            </div>
+            <div style="display:flex; gap:10px; margin-top:12px; flex-wrap:wrap;">
+                <button class="btn-primary" id="btn-daily-report-send">Enviar no WhatsApp</button>
+                <button class="btn-secondary" id="btn-daily-report-copy">Copiar texto</button>
             </div>
         </div>
     </div>
@@ -4911,8 +4948,10 @@ function renderMobileEquipList() {
         ${coldStartAlertHtml}
         ${offlineAlertHtml}
         <input type="text" id="mobile-equip-search" class="mobile-search" placeholder="${(isClientApprovalSite() || isMaterialsContractSite()) ? 'Buscar por área ou OM...' : 'Buscar equipamento ou OM...'}">
+        <button type="button" class="btn-secondary" id="mobile-daily-report-btn" style="width:100%; margin:0 0 12px;">📋 Report do Dia (WhatsApp)</button>
         ${alertHtml}
         <div id="mobile-equip-list" class="mobile-equip-list">${cards}</div>`;
+    document.getElementById('mobile-daily-report-btn').addEventListener('click', openMobileDailyReport);
     const syncNowBtn = document.getElementById('mobile-sync-now-btn');
     if (syncNowBtn) syncNowBtn.addEventListener('click', () => {
         syncNowBtn.disabled = true; syncNowBtn.textContent = 'Tentando...';
@@ -7177,6 +7216,7 @@ function onProfileChanged() {
         <div style="margin-top:6px;"><span class="perm-tag ${p.canExport ? 'perm-yes' : 'perm-no'}">${p.canExport ? 'Exporta Relatórios' : 'Sem Exportação'}</span></div>
     `;
     document.getElementById('btn-visitante-change-site').style.display = state.profileKey === 'VISITANTE' ? 'block' : 'none';
+    document.querySelector('[data-view="report-dia"]').style.display = canUseDailyReport() ? 'flex' : 'none';
     document.querySelector('[data-view="usuarios"]').style.display = state.profileKey === 'ADMIN' ? 'flex' : 'none';
     document.querySelector('[data-view="importacao"]').style.display = (state.profileKey === 'ADMIN' || state.profileKey === 'GERENTE') ? 'flex' : 'none';
     document.querySelector('[data-view="aprovacoes"]').style.display = canViewValeApprovals() ? 'flex' : 'none';
@@ -7211,11 +7251,293 @@ function onProfileChanged() {
 /* =========================================================
    RENDER: NAVEGAÇÃO / VIEWS
    ========================================================= */
+/* =========================================================
+   REPORT DO DIA (texto pronto pro WhatsApp)
+   ========================================================= */
+// Mesmas famílias de status do sodexoCleaningBreakdown: os desfechos do
+// workflow S11D (aprovado/reprovado/pendência) pesam igual aos do Mutuca.
+const DAILY_DONE = ['ENCERRADA', 'APROVADO_VALE'];
+const DAILY_PEND_VALE = ['PENDENTE_VALE', 'PENDENCIA_VALE'];
+const DAILY_PEND_SODEXO = ['PENDENTE_SODEXO', 'REPROVADO_VALE', 'PENDENTE'];
+
+// Quem manda o report de quais áreas. Cada grupo vira uma opção no seletor
+// ("Reinaldo — USINA, ITMS, SBR_SECII") e o celular já abre no grupo do
+// encarregado logado (pelo primeiro nome). Só entram as áreas que existem no
+// site -- por isso 'SBR' e 'SBR_SECII' juntas: vale o código que estiver
+// cadastrado. REPORT_AREA_NAME é o nome como a Vale está acostumada a ler.
+const REPORT_AREA_GROUPS = {
+    MUTUCA: [
+        { label: 'Reinaldo', areas: ['USINA', 'ITMS', 'SBR', 'SBR_SECII'] },
+        { label: 'Luis Maia', areas: ['TOD', 'TCLD'] },
+    ],
+};
+const REPORT_AREA_NAME = { SBR: 'SBR_SECII', ITMS: 'ITMS' };
+function dailyAreaName(k) { return REPORT_AREA_NAME[k] || AREA_LABEL[k] || k || 'Sem área'; }
+function dailyGroups() {
+    return (REPORT_AREA_GROUPS[state.currentSite] || [])
+        .map(g => ({ label: g.label, areas: g.areas.filter(a => Object.prototype.hasOwnProperty.call(DATABASE, a)) }))
+        .filter(g => g.areas.length);
+}
+// Valor do seletor -> lista de áreas (null = todas).
+function dailyResolveAreas(value) {
+    if (!value || value === 'ALL') return null;
+    if (value.startsWith('GRP:')) { const g = dailyGroups()[Number(value.slice(4))]; return g ? g.areas : null; }
+    return [value];
+}
+function dailyAreaOptionsHtml() {
+    const groups = dailyGroups().map((g, i) => `<option value="GRP:${i}">${escapeHtml(g.label)} — ${escapeHtml(g.areas.map(dailyAreaName).join(', '))}</option>`).join('');
+    const areas = Object.keys(DATABASE).map(k => `<option value="${escapeHtml(k)}">${escapeHtml(dailyAreaName(k))}</option>`).join('');
+    return groups + '<option value="ALL">Todas as áreas</option>' + areas;
+}
+function dailyNormName(t) { return String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim(); }
+// Grupo do usuário logado: primeiro nome igual ao do grupo (sem acento/caixa).
+function dailyGroupValueForUser() {
+    const first = dailyNormName(state.currentUser && state.currentUser.name).split(/\s+/)[0];
+    if (!first) return null;
+    const i = dailyGroups().findIndex(g => dailyNormName(g.label).split(/\s+/)[0] === first);
+    return i >= 0 ? 'GRP:' + i : null;
+}
+
+function canUseDailyReport() { return state.profileKey !== 'VISITANTE' && !!activeProfile().canExport; }
+
+function dailyCategory(b) {
+    if (!b.closureStatus) return 'aberta';
+    if (DAILY_DONE.includes(b.closureStatus)) return 'done';
+    if (DAILY_PEND_VALE.includes(b.closureStatus)) return 'pendVale';
+    if (DAILY_PEND_SODEXO.includes(b.closureStatus)) return 'pendSodexo';
+    if (b.closureStatus === 'REPROGRAMADA') return 'reprog';
+    if (b.closureStatus === 'AGUARDANDO_APROVACAO_VALE') return 'aguardando';
+    return 'aberta';
+}
+
+// Limpezas Sodexo programadas pra data. Atividade extra só entra na conta
+// quando fica Pendente Vale (igual ao sodexoCleaningBreakdown); extra
+// concluída vira só uma linha de bônus.
+function dailyReportData(dateStr, onlyAreas) {
+    const rows = state.bookings.filter(b => b.type === SODEXO_CLEANING_TYPE && b.date === dateStr
+        && (!onlyAreas || onlyAreas.includes(b.area)));
+    const counted = rows.filter(b => !b.isExtra || DAILY_PEND_VALE.includes(b.closureStatus));
+    const extrasDone = rows.filter(b => b.isExtra && DAILY_DONE.includes(b.closureStatus)).length;
+    const blank = () => ({ total: 0, done: 0, pendVale: 0, pendSodexo: 0, reprog: 0, aguardando: 0, aberta: 0, items: [] });
+    const totals = blank();
+    const areas = new Map();
+    counted.forEach(b => {
+        const key = b.area || 'SEM_AREA';
+        if (!areas.has(key)) areas.set(key, Object.assign(blank(), { key, label: dailyAreaName(b.area) }));
+        const a = areas.get(key);
+        const cat = dailyCategory(b);
+        [a, totals].forEach(x => { x.total++; x[cat]++; });
+        if (cat !== 'done') a.items.push({ b, cat });
+    });
+    const rank = k => { const i = onlyAreas ? onlyAreas.indexOf(k) : -1; return i < 0 ? 999 : i; };
+    const list = [...areas.values()].sort((x, y) => rank(x.key) - rank(y.key) || x.label.localeCompare(y.label, 'pt-BR'));
+    return { totals, areas: list, extrasDone };
+}
+
+const DAILY_CAT_META = {
+    pendSodexo: { icon: '🔴', label: 'Pendente Sodexo', order: 1 },
+    pendVale: { icon: '🟠', label: 'Pendente Vale', order: 2 },
+    reprog: { icon: '🔁', label: 'Reprogramada', order: 3 },
+    aguardando: { icon: '🕓', label: 'Aguardando aprovação Vale', order: 4 },
+    aberta: { icon: '⏳', label: 'Sem encerramento', order: 5 },
+};
+
+// Tira os caracteres de formatação do WhatsApp (* _ ~ `) do texto livre do
+// encarregado -- um "_" solto viraria itálico no meio da mensagem.
+function dailyCleanText(t) { return String(t || '').replace(/[*_~`]/g, '').replace(/\s+/g, ' ').trim(); }
+function dailyCleanName(t) { return String(t || '').replace(/[*~`]/g, '').trim(); }
+function dailyPct(n, total) { return total ? Math.round(n / total * 100) + '%' : '—'; }
+
+function buildDailyReportText(dateStr, note, areaKey) {
+    const sel = dailyResolveAreas(areaKey);
+    const onlyArea = sel && sel.length === 1 ? sel[0] : null;
+    const d = dailyReportData(dateStr, sel);
+    const un = isClientApprovalSite() ? 'ATIVIDADES' : 'OMs';
+    const unTxt = isClientApprovalSite() ? 'Atividades' : 'OMs';
+    const L = [];
+    L.push(`☀️ *REPORT ADM* ☀️ ${formatDateBR(dateStr)}`);
+    L.push(`📍 *${dailyCleanName(SITES[state.currentSite] || state.currentSite)}*${onlyArea ? ' — Área *' + dailyCleanName(dailyAreaName(onlyArea)) + '*' : ''}`);
+    L.push('');
+    L.push(`📋 *${un} DIÁRIAS PROGRAMADAS* 📋`);
+    if (!d.totals.total) {
+        L.push('');
+        L.push(`Nenhuma ${isClientApprovalSite() ? 'atividade' : 'OM'} de Limpeza Sodexo programada para ${onlyArea ? 'esta área nesta' : sel ? 'estas áreas nesta' : 'esta'} data.`);
+    } else {
+        const t = d.totals;
+        L.push('');
+        L.push(`*Total Programadas:* ${t.total}`);
+        L.push(`✅ *Realizadas:* ${t.done} (${dailyPct(t.done, t.total)})`);
+        L.push(`🔴 *Pendente Sodexo:* ${t.pendSodexo}`);
+        L.push(`🟠 *Pendente Vale:* ${t.pendVale}`);
+        if (t.reprog) L.push(`🔁 *Reprogramadas:* ${t.reprog}`);
+        if (t.aguardando) L.push(`🕓 *Aguardando aprovação Vale:* ${t.aguardando}`);
+        if (t.aberta) L.push(`⏳ *Sem encerramento:* ${t.aberta}`);
+        d.areas.forEach(a => {
+            // Relatório de uma área só: o cabeçalho já diz qual é e os totais
+            // do topo são os dela -- não repete.
+            if (!onlyArea) {
+                L.push('');
+                L.push('━━━━━━━━━━━━━━');
+                L.push(`*${dailyCleanName(a.label).toUpperCase()}*`);
+                L.push(`${unTxt} programadas: ${a.total}  |  Realizadas: ${a.done} (${dailyPct(a.done, a.total)})`);
+            }
+            // Agrupa por (situação + motivo) pra não repetir o mesmo texto N vezes.
+            const groups = new Map();
+            a.items.forEach(({ b, cat }) => {
+                const reason = dailyCleanText(b.closureReason);
+                const key = cat + '|' + reason.toLowerCase();
+                if (!groups.has(key)) groups.set(key, { cat, reason, items: [] });
+                groups.get(key).items.push(b);
+            });
+            [...groups.values()].sort((x, y) => DAILY_CAT_META[x.cat].order - DAILY_CAT_META[y.cat].order || y.items.length - x.items.length)
+                .forEach(g => {
+                    const m = DAILY_CAT_META[g.cat];
+                    L.push('');
+                    const motivo = g.cat === 'aberta' ? '' : ` — _${g.reason || 'motivo não informado'}_`;
+                    L.push(`${m.icon} *${m.label} (${g.items.length})*${motivo}`);
+                    g.items.sort((x, y) => x.tag.localeCompare(y.tag)).forEach(b => {
+                        L.push(`   • ${b.tag}${b.om ? ' — OM ' + b.om : ''}`);
+                    });
+                });
+        });
+        if (d.extrasDone) { L.push(''); L.push(`➕ *Atividades extras realizadas:* ${d.extrasDone}`); }
+    }
+    const obs = dailyCleanText(note);
+    if (obs) { L.push(''); L.push(`📝 *Observações:* ${obs}`); }
+    return L.join('\n');
+}
+
+function renderDailyReport() {
+    const dateEl = document.getElementById('daily-report-date');
+    const dateStr = dateEl.value;
+    const textEl = document.getElementById('daily-report-text');
+    const kpis = document.getElementById('daily-report-kpis');
+    const warn = document.getElementById('daily-report-warning');
+    if (!dateStr) { textEl.value = ''; kpis.innerHTML = ''; return; }
+    const areaKey = document.getElementById('daily-report-area').value;
+    const d = dailyReportData(dateStr, dailyResolveAreas(areaKey));
+    const t = d.totals;
+    const card = (accent, label, v) => `<div class="kpi-card" style="--accent:${accent};"><div class="kpi-label">${label}</div><div class="kpi-value">${v}</div></div>`;
+    kpis.innerHTML = card('var(--color-limpeza)', 'Programadas', t.total)
+        + card('#2ed573', 'Realizadas', `${t.done}`)
+        + card('#ef4444', 'Pendente Sodexo', t.pendSodexo)
+        + card('var(--color-operacao)', 'Pendente Vale', t.pendVale)
+        + (t.aberta ? card('#64748b', 'Sem encerramento', t.aberta) : '');
+    // Aviso útil: OM ainda aberta numa data passada é, quase sempre, um
+    // encerramento esquecido -- melhor o usuário saber antes de mandar.
+    if (t.aberta && dateStr <= todayStr()) {
+        warn.style.display = 'block';
+        warn.textContent = `${t.aberta} ${t.aberta === 1 ? 'OM ainda está' : 'OMs ainda estão'} sem encerramento nesta data. Se já foram feitas, encerre-as antes de enviar o report.`;
+    } else { warn.style.display = 'none'; warn.textContent = ''; }
+    textEl.value = buildDailyReportText(dateStr, document.getElementById('daily-report-note').value, areaKey);
+    document.getElementById('btn-daily-report-send').disabled = !t.total;
+}
+
+async function openDailyReportView() {
+    const dateEl = document.getElementById('daily-report-date');
+    if (!dateEl.value) dateEl.value = todayStr();
+    // Áreas do site atual (TOD, TCLD...) -- mantém a escolha se ainda existir.
+    const areaEl = document.getElementById('daily-report-area');
+    const prev = areaEl.value;
+    areaEl.innerHTML = dailyAreaOptionsHtml();
+    areaEl.value = [...areaEl.options].some(o => o.value === prev) ? prev : 'ALL';
+    await ensureHistoryLoadedFrom(dateEl.value);
+    renderDailyReport();
+}
+
+async function copyDailyReport(textId = 'daily-report-text') {
+    const text = document.getElementById(textId).value;
+    if (!text.trim()) return false;
+    try { await navigator.clipboard.writeText(text); }
+    catch (e) {
+        const el = document.getElementById(textId);
+        el.focus(); el.select();
+        if (!document.execCommand('copy')) { toast('Não foi possível copiar. Selecione o texto e copie manualmente.', 'error'); return false; }
+    }
+    return true;
+}
+
+async function sendDailyReportWhatsapp(textId = 'daily-report-text') {
+    const text = document.getElementById(textId).value.trim();
+    if (!text) { toast('Não há texto para enviar.', 'error'); return; }
+    const url = 'https://wa.me/?text=' + encodeURIComponent(text);
+    // Links muito longos são cortados pelo WhatsApp -- nesse caso copia o texto
+    // e abre só o WhatsApp, pra colar na conversa.
+    if (url.length > 6000) {
+        if (await copyDailyReport(textId)) toast('Texto longo demais para o link: foi copiado. Abra o grupo no WhatsApp e cole.', 'warn');
+        window.open('https://wa.me/', '_blank', 'noopener');
+        return;
+    }
+    window.open(url, '_blank', 'noopener');
+}
+
+document.getElementById('daily-report-date').addEventListener('change', async e => { await ensureHistoryLoadedFrom(e.target.value); renderDailyReport(); });
+document.getElementById('daily-report-note').addEventListener('input', renderDailyReport);
+document.getElementById('daily-report-area').addEventListener('change', renderDailyReport);
+document.getElementById('btn-daily-report-refresh').addEventListener('click', renderDailyReport);
+document.getElementById('btn-daily-report-send').addEventListener('click', () => sendDailyReportWhatsapp());
+document.getElementById('btn-daily-report-copy').addEventListener('click', async () => { if (await copyDailyReport()) toast('Texto copiado.'); });
+
+// Celular do encarregado: cada um escolhe a sua área (TOD, TCLD...) e manda o
+// report só dela. A última área usada fica salva no aparelho.
+const MOBILE_REPORT_AREA_KEY = 'tv_report_area';
+function openMobileDailyReport() {
+    // A escolha fica salva por usuário (um celular pode ser usado por mais de um).
+    const storeKey = MOBILE_REPORT_AREA_KEY + '_' + ((state.currentUser && state.currentUser.id) || '');
+    let saved = null;
+    try { saved = localStorage.getItem(storeKey); } catch (e) {}
+    const optionsHtml = dailyAreaOptionsHtml();
+    const validos = [...optionsHtml.matchAll(/value="([^"]+)"/g)].map(m => m[1]);
+    const start = validos.includes(saved) ? saved : (dailyGroupValueForUser() || 'ALL');
+    openModal(`
+        <div class="modal-header"><h3>Report do Dia — ${formatDateBR(todayStr())}</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
+        <div class="modal-body">
+            <div class="m-field">
+                <label>Suas áreas</label>
+                <select id="mdr-area">${optionsHtml}</select>
+            </div>
+            <div class="m-field" style="margin-top:8px;">
+                <label>Observação (opcional)</label>
+                <input type="text" id="mdr-note" maxlength="300" placeholder="Ex: Falta d'água no turno">
+            </div>
+            <div id="mdr-warning" style="display:none; font-size:12.5px; color:#b45309; margin-top:8px;"></div>
+            <div class="m-field" style="margin-top:8px;">
+                <label>Texto</label>
+                <textarea id="mdr-text" rows="14" style="font-size:13px; line-height:1.4;"></textarea>
+            </div>
+        </div>
+        <div class="modal-footer">
+            <button class="btn-secondary" id="mdr-copy">Copiar</button>
+            <button class="btn-primary" id="mdr-send">Enviar no WhatsApp</button>
+        </div>
+    `);
+    const areaEl = document.getElementById('mdr-area');
+    areaEl.value = start;
+    const refresh = () => {
+        const key = areaEl.value;
+        try { localStorage.setItem(storeKey, key); } catch (e) {}
+        const d = dailyReportData(todayStr(), dailyResolveAreas(key));
+        const warn = document.getElementById('mdr-warning');
+        if (d.totals.aberta) {
+            warn.style.display = 'block';
+            warn.textContent = `${d.totals.aberta} ${d.totals.aberta === 1 ? 'OM ainda está' : 'OMs ainda estão'} sem encerramento. Encerre antes de enviar se já foram feitas.`;
+        } else warn.style.display = 'none';
+        document.getElementById('mdr-text').value = buildDailyReportText(todayStr(), document.getElementById('mdr-note').value, key);
+        document.getElementById('mdr-send').disabled = !d.totals.total;
+    };
+    areaEl.addEventListener('change', refresh);
+    document.getElementById('mdr-note').addEventListener('input', refresh);
+    document.getElementById('mdr-send').addEventListener('click', () => sendDailyReportWhatsapp('mdr-text'));
+    document.getElementById('mdr-copy').addEventListener('click', async () => { if (await copyDailyReport('mdr-text')) toast('Texto copiado.'); });
+    refresh();
+}
+
 const VIEW_META = {
     dashboard: { title: 'Dashboard Geral', sub: 'Visão executiva dos ativos do complexo' },
     ativos: { title: 'Ativos & Áreas', sub: 'Mapeamento e filtro georreferenciado de ativos' },
     calendario: { title: 'Calendário de Processos', sub: 'Agenda interativa de ocupação dos equipamentos' },
     relatorios: { title: 'Relatórios & Auditoria', sub: 'Indicadores operacionais e trilha de auditoria' },
+    'report-dia': { title: 'Report do Dia', sub: 'Report de fim de expediente pronto para o WhatsApp' },
     mapacalor: { title: 'Mapa de Calor', sub: 'Indicadores de manutenção e limpeza por equipamento' },
     'saude-ativos': { title: 'Saúde dos Ativos', sub: 'Inspeções de campo da Vale e índice de saúde por site' },
     portaria: { title: 'Liberação de Portaria', sub: 'Acompanhamento de saída/retorno de equipamento pesado' },
@@ -7228,6 +7550,7 @@ function switchView(view) {
     if (view === 'usuarios' && state.profileKey !== 'ADMIN') { showAccessDenied('Apenas o Admin Master pode gerenciar usuários.'); return; }
     if (view === 'importacao' && state.profileKey !== 'ADMIN' && state.profileKey !== 'GERENTE') { showAccessDenied('Apenas o Admin Master e o Gerente podem fazer importação em massa.'); return; }
     if (view === 'aprovacoes' && !canViewValeApprovals()) { showAccessDenied('Perfil sem privilégios para acessar as Aprovações Vale.'); return; }
+    if (view === 'report-dia' && !canUseDailyReport()) { showAccessDenied('Perfil sem permissão para gerar o Report do Dia.'); return; }
     if (view === 'mapacalor' && isMaterialsContractSite()) { showAccessDenied('Mapa de Calor não está disponível em sites de Contrato de Materiais.'); return; }
     if (view === 'saude-ativos' && state.profileKey !== 'ADMIN') { showAccessDenied('Apenas o Admin Master pode acessar Saúde dos Ativos.'); return; }
     if (view === 'portaria' && state.profileKey !== 'ADMIN') { showAccessDenied('Apenas o Admin Master pode acessar Liberação de Portaria.'); return; }
@@ -7246,6 +7569,7 @@ function switchView(view) {
     if (view === 'calendario') renderWeekGrid();
     if (view === 'ativos') renderAtivos();
     if (view === 'mapacalor') renderHeatmap();
+    if (view === 'report-dia') openDailyReportView();
     if (view === 'saude-ativos') renderAssetHealth();
     if (view === 'portaria') renderPortariaView();
     if (view === 'correias') {
