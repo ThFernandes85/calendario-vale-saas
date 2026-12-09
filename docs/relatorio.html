@@ -158,7 +158,13 @@ function render(d) {
             const left = el('div'); left.append(el('span', 'tag', it.tag || ''), el('span', 'om', it.om ? '  ·  OM ' + it.om : ''));
             const b = el('span', 'badge', cat.label + (it.extra ? ' (extra)' : '')); b.style.setProperty('--c', cat.color);
             r1.append(left, b); c.append(r1);
-            const info = [it.hora, it.desc].filter(Boolean).join(' · ');
+            // "Programada" = horário agendado da OM. "Encerrada no sistema" = quando o encarregado
+            // fechou a OM no app (não é o horário da execução, pode ser depois do expediente).
+            const fechada = it.fechadaEm ? new Date(it.fechadaEm) : null;
+            const fechadaTxt = fechada && !isNaN(fechada)
+                ? 'Encerrada no sistema ' + fechada.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).replace(',', '')
+                : '';
+            const info = [it.hora && 'Programada ' + it.hora, fechadaTxt, it.desc].filter(Boolean).join(' · ');
             if (info) c.append(el('div', 'hora', info));
             if (it.reason) c.append(el('div', 'reason', it.reason));
             const photos = (it.photos || []).filter(p => photoOk(p.u));

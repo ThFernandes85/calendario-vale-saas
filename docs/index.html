@@ -1144,6 +1144,22 @@ body.book-preview-mode .book-preview-toolbar {
             </div>
         </div>
 
+        <div class="card-section" id="dash-overdue-box" style="display:none;">
+            <div style="display:flex; align-items:flex-end; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:10px;">
+                <div>
+                    <div class="filter-title" style="margin-bottom:2px;">OMs em Atraso <span id="dash-overdue-count" style="color:var(--color-critico);"></span></div>
+                    <div style="font-size:12.5px; color:var(--text-secondary);" id="dash-overdue-sub">Abertas há 3+ dias da data do serviço — as mais antigas primeiro.</div>
+                </div>
+                <div class="agenda-field"><label>Área</label><select id="dash-overdue-area"><option value="ALL">Todas as áreas</option></select></div>
+            </div>
+            <div class="audit-table-wrap" style="max-height:380px; overflow:auto;">
+                <table class="audit-table">
+                    <thead><tr><th>Atraso</th><th>Data do Serviço</th><th>OM</th><th>Tag</th><th>Área</th><th>Atividade</th><th>Responsável</th><th>Ação</th></tr></thead>
+                    <tbody id="dash-overdue-tbody"></tbody>
+                </table>
+            </div>
+        </div>
+
         <div class="charts-grid">
             <div class="chart-box">
                 <h3>Distribuição de Status Atual</h3>
@@ -7440,6 +7456,8 @@ function buildDailyReportSnapshot(dateStr, areasValue, note) {
         return {
             tag: clip(b.tag, 60), om: clip(b.om, 40), desc: clip(b.activityDescription, 200), cat: dailyCategory(b),
             reason: clip(b.closureReason, 600), hora: `${minutesToTime(b.startMin)}–${minutesToTime(b.endMin)}`,
+            // Momento em que o encarregado encerrou a OM no app (pode ser depois do expediente).
+            fechadaEm: b.closedAt || undefined,
             extra: !!b.isExtra && !countedIds.has(b.id) || undefined,
             photos: photos.map(x => ({ t: labelOf(x.tipo), u: x.url }))
         };
@@ -7868,6 +7886,46 @@ document.getElementById('btn-this-week').addEventListener('click', () => { state
 /* =========================================================
    RENDER: DASHBOARD GERAL
    ========================================================= */
+// Quem pode encerrar a OM direto da lista (mesma regra do modal de encerramento).
+function canCloseBookingFromList(b) {
+    const p = activeProfile();
+    return !p.readOnly && (state.profileKey === 'ADMIN' || p.canBook.includes(b.type));
+}
+// Lista das OMs em atraso (mesma contagem do cartão "OMs em Atraso"): abertas
+// há 3+ dias da data do serviço, as mais antigas primeiro, com filtro por área.
+function renderOverdueList(atrasadas) {
+    const box = document.getElementById('dash-overdue-box');
+    if (!box) return;
+    box.style.display = atrasadas.length ? '' : 'none';
+    if (!atrasadas.length) return;
+    const areaEl = document.getElementById('dash-overdue-area');
+    const areas = [...new Set(atrasadas.map(b => b.area || ''))].sort((a, b) => (AREA_LABEL[a] || a).localeCompare(AREA_LABEL[b] || b, 'pt-BR'));
+    const prev = areaEl.value;
+    areaEl.innerHTML = '<option value="ALL">Todas as áreas</option>'
+        + areas.map(a => `<option value="${escapeHtml(a)}">${escapeHtml(AREA_LABEL[a] || a || 'Sem área')} (${atrasadas.filter(b => (b.area || '') === a).length})</option>`).join('');
+    areaEl.value = areas.includes(prev) ? prev : 'ALL';
+    const sel = areaEl.value;
+    const rows = atrasadas.filter(b => sel === 'ALL' || (b.area || '') === sel)
+        .sort((a, b) => a.date.localeCompare(b.date) || a.startMin - b.startMin);
+    document.getElementById('dash-overdue-count').textContent = `(${rows.length}${sel === 'ALL' ? '' : ' de ' + atrasadas.length})`;
+    document.getElementById('dash-overdue-sub').textContent = `Abertas há ${OVERDUE_THRESHOLD_DAYS}+ dias da data do serviço — as mais antigas primeiro.`;
+    document.getElementById('dash-overdue-tbody').innerHTML = rows.map(b => {
+        const dias = daysSinceServiceDate(b);
+        const cor = dias >= 14 ? '#dc2626' : dias >= 7 ? '#ea580c' : '#ca8a04';
+        return `<tr>
+            <td><span style="font-weight:700; color:${cor};">${dias} dias</span></td>
+            <td>${formatDateBR(b.date)} <span style="color:var(--text-muted);">${minutesToTime(b.startMin)}–${minutesToTime(b.endMin)}</span></td>
+            <td>${escapeHtml(b.om || '—')}</td>
+            <td><span class="tag-chip">${escapeHtml(b.tag)}</span></td>
+            <td>${escapeHtml(AREA_LABEL[b.area] || b.area || '')}</td>
+            <td>${escapeHtml(b.activityDescription || bookingTypeDisplayLabel(b.type))}</td>
+            <td>${escapeHtml(b.operator || '—')}</td>
+            <td>${canCloseBookingFromList(b) ? `<button class="btn-secondary" style="padding:5px 9px; font-size:11px;" onclick="openCloseBookingModal('${b.id}')">Encerrar</button>` : '—'}</td>
+        </tr>`;
+    }).join('');
+}
+document.getElementById('dash-overdue-area').addEventListener('change', () => renderOverdueList(state.bookings.filter(isOverdueBooking)));
+
 let chartStatus = null;
 function renderDashboard() {
     const counts = { livre: 0, manutencao: 0, limpeza: 0, critico: 0 };
@@ -7882,6 +7940,8 @@ function renderDashboard() {
     document.getElementById('kpi-atraso-sub').textContent = atrasadas.length
         ? `Em aberto há ${OVERDUE_THRESHOLD_DAYS}+ dias da data do serviço`
         : 'Nenhuma OM em atraso no momento';
+
+    renderOverdueList(atrasadas);
 
     const recent = document.getElementById('dashboard-recent');
     recent.innerHTML = state.auditLog.slice(0, 8).map(a => `
