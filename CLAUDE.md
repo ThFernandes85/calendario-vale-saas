@@ -188,15 +188,17 @@ no formato da tela Importação em Massa com "Só programar" marcado (ver
 `TAG, OM, DATA (dd/mm/aaaa), HORAS, DESCRICAO`. O importador lê só a primeira
 aba, por isso um arquivo por dia — nunca um arquivo único com abas.
 
-- Pipeline: Python + `openpyxl` (`data_only=True`) lendo as abas
-  Segunda…Sexta; data do dia em `A2`; colunas A–G apenas (LOCAL, OM,
-  DESCRIÇÃO, PRIORIDADE, HT, HH, MO) — a Quinta costuma ter uma tabela lateral
-  a partir da coluna I que **não** faz parte da programação. HORAS = coluna
-  **HH** (não HT).
+- Script pronto: `python scripts/importacao_semanal.py
+  Programação_Sodexo_Semana_NN.xlsx . NN` (requer `openpyxl`). O layout muda de
+  semana pra semana e de aba pra aba (às vezes há uma coluna de prioridade antes
+  do LOCAL), por isso ele acha as colunas pelo **cabeçalho**, não pela posição.
+  Tabelas laterais à direita **não** fazem parte da programação. HORAS = coluna
+  **HH** (não HT). OM escrita como "REPETIR 2026…" ou "om 2026…" é aceita.
 - Extração da TAG a partir de `LOCAL` (hierárquico, separado por `-`): se
   algum segmento começa com `MBR_`, a tag é esse segmento sem o prefixo
   (mesmo que haja sufixo depois, ex. `…MBR_27TC16A-17ER` → `27TC16A`); senão,
-  o último segmento. Exceção confirmada: `…BALAN-BALAN_APIA` → `BALAN_APIA`.
+  o último segmento (se o último for sufixo de correia `NNER`, ex.
+  `…-12TC10A-19ER`, vale o anterior). Exceção confirmada: `…BALAN-BALAN_APIA` → `BALAN_APIA`.
 - Exclui: linhas sem OM numérica (cabeçalhos de área, avisos tipo "PARADA
   BOMBA 40BA01S", OM `NA`/`N/A`, "FERIADO") e `LOCAL` sem hífen. Sempre listar
   as excluídas ao usuário, em especial as que têm OM real mas tag ilegível
@@ -212,6 +214,7 @@ aba, por isso um arquivo por dia — nunca um arquivo único com abas.
 
 ## Como o usuário gosta de trabalhar
 
+- Mandar arquivos/scripts completos pra colar, não trechos pra juntar à mão.
 - Sempre confirmar antes de commit/push, mesmo em mudanças pequenas.
 - Testar de verdade (via preview + mock) antes de dizer que algo está
   pronto — não só ler o código e assumir que funciona.

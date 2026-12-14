@@ -564,6 +564,10 @@ body.book-preview-mode .book-preview-toolbar {
 /* Legenda no rodapé de cada foto: a data da OM (não o horário em que a foto
    foi tirada -- esse continua sendo o carimbo da própria câmera na imagem). */
 .book-photo-caption { width: 280px; max-width: 100%; margin-top: 4px; font-size: 11px; color: #333; text-align: center; }
+.photo-download-btn { display: inline-block; margin-top: 6px; padding: 4px 10px; font-size: 11px; border-radius: 6px; border: 1px solid var(--border-color); background: transparent; color: inherit; text-decoration: none; cursor: pointer; }
+.photo-download-btn:hover { background: rgba(127,127,127,0.15); }
+.book-photo-download { width: 280px; max-width: 100%; text-align: center; }
+@media print { .book-photo-download { display: none !important; } }
 .book-photo-box .book-photo-fail-msg { display: none; font-size: 11px; color: #c00; text-align: center; padding: 8px; }
 .book-photo-box.failed img { display: none; }
 .book-photo-box.failed .book-photo-fail-msg { display: block; }
@@ -3791,6 +3795,19 @@ function pickedFile(...ids) {
 // -- Mutuca fecha direto em ENCERRADA; S11D só fecha de verdade quando a
 // Vale decide (Aprovado/Reprovado/Pendência), então a correção de foto
 // também precisa valer pra esses 3 status, não só ENCERRADA.
+// Link que BAIXA a foto em vez de abrir: o atributo `download` é ignorado em
+// outro domínio, mas o Storage do Supabase responde como anexo quando a URL
+// tem ?download=nome. O nome leva tag, OM, data do serviço e o tipo da foto.
+function photoDownloadUrl(booking, url, label) {
+    const clean = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+    const ext = (String(url).split('?')[0].match(/\.(jpe?g|png|webp|heic)$/i) || [null, 'jpg'])[1].toLowerCase();
+    const nome = [clean(booking.tag), clean(booking.om), booking.date, clean(label)].filter(Boolean).join('_') + '.' + ext;
+    return url + (String(url).includes('?') ? '&' : '?') + 'download=' + encodeURIComponent(nome);
+}
+function photoDownloadButton(booking, url, label) {
+    return url ? `<a class="photo-download-btn" href="${escapeHtml(photoDownloadUrl(booking, url, label))}" target="_blank" rel="noopener">⬇ Baixar foto</a>` : '';
+}
+
 const FIXABLE_PHOTO_STATUSES = ['ENCERRADA', 'APROVADO_VALE', 'REPROVADO_VALE', 'PENDENCIA_VALE'];
 
 // Autoatendimento pro Admin corrigir uma foto quebrada/vazia num bloqueio já
@@ -3823,6 +3840,7 @@ function openFixPhotosModal(id) {
                 <div style="flex:1; min-width:140px;">
                     <div style="font-size:11px; color:var(--text-secondary); margin-bottom:4px;">${escapeHtml(slot.label)} (atual)</div>
                     ${preview(currentUrlFor(slot.tipo))}
+                    ${photoDownloadButton(booking, currentUrlFor(slot.tipo), slot.label)}
                     <input type="file" id="fix-photo-${slot.tipo}" accept="image/*" style="margin-top:8px; width:100%;">
                 </div>`).join('')}
             </div>
@@ -3992,6 +4010,7 @@ function openFixClosureModal(id) {
                     <div style="flex:1; min-width:140px;">
                         <div style="font-size:11px; color:var(--text-secondary); margin-bottom:4px;">${escapeHtml(slot.label)}${atual ? ' (atual)' : ' *'}</div>
                         ${preview(atual)}
+                        ${photoDownloadButton(booking, atual, slot.label)}
                         <input type="file" id="fixc-photo-${slot.tipo}" accept="image/*" style="margin-top:8px; width:100%;">
                     </div>`;
                     }).join('')}
@@ -8996,8 +9015,8 @@ function buildAderenciaBookHtml() {
     }
 
     // Caixa da foto + legenda com a data do serviço (data da OM).
-    const photoBlock = (b, url) => url
-        ? `<div class="book-photo-box" data-src="${escapeHtml(url)}"><img alt=""><div class="book-photo-fail-msg">Falha ao carregar a foto</div></div><div class="book-photo-caption">Data do serviço: ${formatDateBR(b.date)}</div>`
+    const photoBlock = (b, url, label) => url
+        ? `<div class="book-photo-box" data-src="${escapeHtml(url)}"><img alt=""><div class="book-photo-fail-msg">Falha ao carregar a foto</div></div><div class="book-photo-caption">Data do serviço: ${formatDateBR(b.date)}</div><div class="book-photo-download">${photoDownloadButton(b, url, label)}</div>`
         : `<div style="font-size:11px; color:#999;">Sem foto</div>`;
     const cards = itens.map(b => {
         const badge = BOOK_STATUS_BADGE[b.closureStatus] || { bg: '#eee', fg: '#444', label: b.closureStatus };
@@ -9017,17 +9036,17 @@ function buildAderenciaBookHtml() {
             <div style="display:flex; gap:12px; flex-wrap:wrap;">
                 <div style="flex:1; min-width:200px;">
                     <div style="font-size:11px; font-weight:600; margin-bottom:4px;">${isMaterialsContractSite() ? 'EVIDÊNCIA DE ENTREGA' : 'ANTES'}</div>
-                    ${photoBlock(b, b.closurePhotoBefore)}
+                    ${photoBlock(b, b.closurePhotoBefore, isMaterialsContractSite() ? 'evidencia' : 'antes')}
                 </div>
                 ${(b.closurePhotosExtra || []).map(p => `
                 <div style="flex:1; min-width:200px;">
                     <div style="font-size:11px; font-weight:600; margin-bottom:4px;">${escapeHtml((p.tipo || '').toUpperCase())}</div>
-                    ${photoBlock(b, p.url)}
+                    ${photoBlock(b, p.url, p.tipo)}
                 </div>`).join('')}
                 ${isMaterialsContractSite() ? '' : `
                 <div style="flex:1; min-width:200px;">
                     <div style="font-size:11px; font-weight:600; margin-bottom:4px;">DEPOIS</div>
-                    ${photoBlock(b, b.closurePhotoAfter)}
+                    ${photoBlock(b, b.closurePhotoAfter, 'depois')}
                 </div>`}
             </div>
         </div>
